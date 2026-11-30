@@ -1,0 +1,19 @@
+CUSTOM ROUTINE ACTIVITY UPDATE
+
+Upload the extracted contents to the root of your existing GitHub repository.
+The application change is in src/routes/_authenticated/routine-work.tsx.
+No additional Supabase migration is required.
+
+Use: Routine Work > Add work log > Activity > Other / Add new activity.
+Enter a name of at least 3 characters and save the work log.
+The activity is saved under Other / As needed for future selection.
+Edit category, frequency and other details in Activity Master.
+Existing administrator permissions apply to creating new activities.
+Existing active names are reused (case insensitive). Inactive matches must be
+reactivated in Activity Master. A failed log save retains the created activity.
+
+Verification: production Vite build passed; seven targeted behavior checks passed.
+The original project has 39 TypeScript diagnostics; this change adds none.
+The original package-lock.json is out of sync with package.json under npm ci.
+Build validation used npm install --package-lock=false --ignore-scripts.
+Dependency files are unchanged. No deployment was performed.

@@ -1,0 +1,4 @@
+Required runtime packages (use versions compatible with the existing project):
+xlsx
+@supabase/supabase-js
+react (already expected in existing app)

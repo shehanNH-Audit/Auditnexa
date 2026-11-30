@@ -1,0 +1,1 @@
+V40: Adds executive KPI cards above Risk Monitoring and Night Auditor dashboards. Risk cards use latest imported metrics; Night cards use latest saved snapshots per register. Replace/upload the four files at matching repository paths. Keep existing DashboardExcelExport.tsx from V38 and all package files unchanged. No Supabase migration. Full build not verified.

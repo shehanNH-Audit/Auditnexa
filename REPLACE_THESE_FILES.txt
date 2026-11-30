@@ -1,0 +1,16 @@
+AuditNexa Routine Work V52.3 — REPLACE ONLY
+
+Replace these two files at the exact paths:
+  src/routes/_authenticated/routine-work.tsx
+  src/lib/app.functions.ts
+
+Changes:
+- Fixed CSV export: UTF-8 BOM, quoted fields, proper CRLF row separators, CSV formula protection.
+- Week, month, year, day, custom date range, staff and text filtering; exports honor active filters.
+- Daily duty allocation matrix and status summary chart based on recorded work.
+- Administrator-only work-log deletion with confirmation and system event logging.
+
+IMPORTANT: The existing getRoutineWork server function currently fetches the latest 500 work logs.
+Older records beyond 500 are not included in these filters/export; pagination is a future enhancement.
+No Supabase migration included. No production deployment performed.
+Test admin and non-admin roles and review system event logging before deploying.

@@ -1,0 +1,8 @@
+AuditNexa Annual Plan / Audit Universe Coverage patch
+
+Replace the two files at the exact paths shown in this ZIP, commit, and deploy.
+No SQL migration is needed; uses existing v52_audit_universe and v52_universe_audit_links tables.
+
+Changes: linked universe code/title/residual risk in Annual Plan, coverage filter, coverage summary, CSV fields, refresh after linking.
+
+IMPORTANT: This patch has not been compiled or deployed. Test on preview/staging first. Confirm linked/unlinked filtering, linking refresh, CSV, and authorization.

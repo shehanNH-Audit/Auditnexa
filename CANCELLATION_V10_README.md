@@ -1,0 +1,1 @@
+V10: Department-wise, cashier-wise, monthly graphical cancellation analysis, each toggling between value and count. Aggregated data saved to existing ca_metrics, no schema migration. Uses cancellation date for monthly grouping. Previous imports do not contain breakdowns; reupload to create them. No live deployment or full build performed. Review figures before saving.

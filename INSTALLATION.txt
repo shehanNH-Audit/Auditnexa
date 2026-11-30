@@ -1,0 +1,9 @@
+AuditNexa V53.1 — Replace-only patch
+
+Replace the two files in their matching src/ paths. No database migration is included.
+
+Changes: opens V53 by default inside Routine Work, duty-specific data-entry fields, numeric inputs, cash difference and returned-drug quantity totals, shift-window warning, and amendment request for existing locked drafts.
+
+Administrator must first create recurring roster assignments. Employee opens Routine Work > Duty Accountability V53 > Record duty.
+
+IMPORTANT: Application build was not verified because npm offline cache lacks zod dependency. Run npm ci && npm run build in GitHub CI before deploying. Test night-auditor and admin permissions, shifts, and approvals. Existing V53 service functions are unchanged. No Supabase changes performed.

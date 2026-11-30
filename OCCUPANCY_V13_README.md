@@ -1,0 +1,1 @@
+V13 targets HOSPITAL OCCUPANCY COUNT DASHBOARD(2).xlsx: Data sheet, header row 5, columns YEAR/MONTH/LOCATION/COUNT. Floor, month, year filters and three analyses are already implemented. Improved leap-year and multi-year daily averages. Reimport with v13 hash to save. Note: COUNT does not prove bed occupancy percentage. No migration or live deployment.

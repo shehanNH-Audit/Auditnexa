@@ -1,0 +1,1 @@
+Fixes missing Risk Monitoring KPIs caused by Supabase 1000-row response limit: paginates metrics per latest import. Fixes Pending BHT KPI using saved snapshot total/exceptions when legacy bhtPending/bhtTotal keys absent. Replace only these two components. No DB changes; preserve package-lock.json. Not full-build tested.
