@@ -67,6 +67,123 @@ async function sendPasswordSetupLink(address: string) {
   return error ? { sent: false, reason: error.message } : { sent: true, reason: null as string | null };
 }
 
+export const activateRestoredMembers = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }) => {
+    const { requireAdmin, logSystemEvent } = await import("@/lib/authz.server");
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+    const actor = await requireAdmin(context.userId, claimEmail(context.claims));
+
+    // Select existing, active member profiles that have no Auth account.
+    const profiles = await supabaseAdmin
+      .from("profiles")
+      .select("id, email")
+      .is("user_id", null)
+      .is("revoked_at", null);
+
+    if (profiles.error) throw new Error(profiles.error.message);
+
+    const profileIds = (profiles.data ?? []).map((p) => p.id);
+    if (profileIds.length === 0) {
+      return { activated: 0, invited: 0, failed: [] };
+    }
+
+    const roles = await supabaseAdmin
+      .from("user_roles")
+      .select("profile_id")
+      .eq("role", "member")
+      .in("profile_id", profileIds);
+
+    if (roles.error) throw new Error(roles.error.message);
+
+    const memberIds = new Set((roles.data ?? []).map((r) => r.profile_id));
+    const members = (profiles.data ?? []).filter((p) => memberIds.has(p.id));
+
+    const authUsers = await supabaseAdmin.auth.admin.listUsers({
+      page: 1,
+      perPage: 200,
+    });
+
+    if (authUsers.error) throw new Error(authUsers.error.message);
+
+    const existingUsers = new Map(
+      authUsers.data.users
+        .filter((u) => u.email)
+        .map((u) => [(u.email ?? "").toLowerCase(), u.id]),
+    );
+
+    let activated = 0;
+    let invited = 0;
+    const failed: string[] = [];
+
+    for (const member of members) {
+      const address = member.email.trim().toLowerCase();
+
+      try {
+        let userId = existingUsers.get(address);
+
+        if (!userId) {
+          const created = await supabaseAdmin.auth.admin.createUser({
+            email: address,
+            email_confirm: true,
+          });
+
+          if (created.error || !created.data.user) {
+            throw new Error(created.error?.message ?? "Could not create authentication account.");
+          }
+
+          userId = created.data.user.id;
+          existingUsers.set(address, userId);
+        } else {
+          const restored = await supabaseAdmin.auth.admin.updateUserById(
+            userId,
+            { ban_duration: "none" },
+          );
+          if (restored.error) throw new Error(restored.error.message);
+        }
+
+        const linked = await supabaseAdmin
+          .from("profiles")
+          .update({ user_id: userId })
+          .eq("id", member.id)
+          .is("user_id", null)
+          .is("revoked_at", null)
+          .select("id")
+          .maybeSingle();
+
+        if (linked.error) throw new Error(linked.error.message);
+        if (!linked.data) throw new Error("Profile could not be linked; it may have changed.");
+
+        activated++;
+
+        const invite = await sendPasswordSetupLink(address);
+
+        if (invite.sent) {
+          const stamped = await supabaseAdmin
+            .from("profiles")
+            .update({ invited_at: new Date().toISOString() })
+            .eq("id", member.id);
+
+          if (stamped.error) throw new Error(stamped.error.message);
+          invited++;
+        } else {
+          failed.push(`${address}: ${invite.reason ?? "Invitation email failed"}`);
+        }
+      } catch (error) {
+        failed.push(`${address}: ${error instanceof Error ? error.message : "Unknown error"}`);
+      }
+    }
+
+    await logSystemEvent(actor.profileId, "Restored team activation", {
+      activated,
+      invited,
+      failed,
+    });
+
+    return { activated, invited, failed };
+  });
+
 export const addMember = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((data: unknown) =>
