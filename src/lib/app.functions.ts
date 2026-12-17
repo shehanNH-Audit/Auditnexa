@@ -49,12 +49,34 @@ export const bootstrapSession = createServerFn({ method: "POST" })
         email: actor.email,
         fullName: actor.fullName,
         isAdmin: actor.isAdmin,
+        isSuperAdmin: actor.isAdmin && await isSuperAdministrator(context.userId),
       },
       companyIds: (allocations.data ?? []).map((a) => a.company_id),
     };
   });
 
 /* ------------------------------------------------------------------- people */
+
+// Only trusted Auth app_metadata can grant Super Admin authority. Re-read it
+// server-side so removing the grant takes effect without waiting for JWT expiry.
+async function isSuperAdministrator(userId: string): Promise<boolean> {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const { data, error } = await supabaseAdmin.auth.admin.getUserById(userId);
+  if (error || !data.user) throw new Error("Could not verify administrator authority.");
+  return data.user.app_metadata?.auditnexa_super_admin === true;
+}
+
+async function assertAdministratorManagement(userId: string, profileId?: string, proposedRole?: string): Promise<boolean> {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  if (await isSuperAdministrator(userId)) return true;
+  if (proposedRole === "admin") throw new Error("Only the Super Admin can create or promote administrators.");
+  if (profileId) {
+    const { data, error } = await supabaseAdmin.from("user_roles").select("role").eq("profile_id", profileId);
+    if (error) throw new Error("Could not verify target permissions.");
+    if ((data ?? []).some(r => r.role === "admin")) throw new Error("Only the Super Admin can manage administrators.");
+  }
+  return false;
+}
 
 async function sendPasswordSetupLink(address: string) {
   const { createClient } = await import("@supabase/supabase-js");
@@ -202,6 +224,7 @@ export const addMember = createServerFn({ method: "POST" })
     const { requireAdmin, logSystemEvent } = await import("@/lib/authz.server");
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const actor = await requireAdmin(context.userId, claimEmail(context.claims));
+    await assertAdministratorManagement(context.userId, undefined, data.role);
 
     const existing = await supabaseAdmin
       .from("profiles")
@@ -270,6 +293,7 @@ export const resendInvite = createServerFn({ method: "POST" })
     const { requireAdmin, logSystemEvent } = await import("@/lib/authz.server");
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const actor = await requireAdmin(context.userId, claimEmail(context.claims));
+    await assertAdministratorManagement(context.userId, data.profileId);
 
     const profile = await supabaseAdmin
       .from("profiles")
@@ -296,7 +320,8 @@ export const setMemberAccess = createServerFn({ method: "POST" })
     const { requireAdmin, logSystemEvent } = await import("@/lib/authz.server");
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const actor = await requireAdmin(context.userId, claimEmail(context.claims));
-    if (actor.profileId === data.profileId) throw new Error("You cannot revoke your own access.");
+    const superAdmin = await assertAdministratorManagement(context.userId, data.profileId);
+    if (actor.profileId === data.profileId && !superAdmin) throw new Error("You cannot revoke your own access.");
 
     const profile = await supabaseAdmin
       .from("profiles")
@@ -322,7 +347,8 @@ export const deleteMember = createServerFn({ method: "POST" })
     const { requireAdmin, logSystemEvent } = await import("@/lib/authz.server");
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const actor = await requireAdmin(context.userId, claimEmail(context.claims));
-    if (actor.profileId === data.profileId) {
+    const superAdmin = await assertAdministratorManagement(context.userId, data.profileId);
+    if (actor.profileId === data.profileId && !superAdmin) {
       throw new Error("You cannot delete your own team account.");
     }
 
@@ -395,17 +421,18 @@ export const updateMember = createServerFn({ method: "POST" })
     const { requireAdmin, logSystemEvent } = await import("@/lib/authz.server");
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const actor = await requireAdmin(context.userId, claimEmail(context.claims));
+    const superAdmin = await assertAdministratorManagement(context.userId, data.profileId, data.role);
 
     await supabaseAdmin
       .from("profiles")
       .update({ full_name: data.fullName, job_title: data.jobTitle })
       .eq("id", data.profileId);
 
-    if (actor.profileId !== data.profileId) {
-      await supabaseAdmin.from("user_roles").delete().eq("profile_id", data.profileId);
-      await supabaseAdmin
-        .from("user_roles")
-        .insert({ profile_id: data.profileId, role: data.role });
+    if (actor.profileId !== data.profileId || superAdmin) {
+      const removedRoles = await supabaseAdmin.from("user_roles").delete().eq("profile_id", data.profileId);
+      if (removedRoles.error) throw new Error(removedRoles.error.message);
+      const newRole = await supabaseAdmin.from("user_roles").insert({ profile_id: data.profileId, role: data.role });
+      if (newRole.error) throw new Error(newRole.error.message);
     }
 
     const current = await supabaseAdmin
