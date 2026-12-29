@@ -4,3 +4,7 @@
 
 [build.environment]
   NODE_VERSION = "24"
+
+[context.deploy-preview.environment]
+  VITE_IA27_ISOLATED_PREVIEW = "true"
+

@@ -79,6 +79,7 @@ async function assertAdministratorManagement(userId: string, profileId?: string,
 }
 
 async function sendPasswordSetupLink(address: string) {
+  if (import.meta.env.VITE_IA27_ISOLATED_PREVIEW === 'true' || process.env.CONTEXT === 'deploy-preview') return { sent: false, reason: 'Email delivery is disabled in the isolated testing preview.' };
   const { createClient } = await import("@supabase/supabase-js");
   const url = process.env["SUPABASE_URL"];
   const key = process.env["SUPABASE_PUBLISHABLE_KEY"];
@@ -1316,3 +1317,4 @@ export const decideV53Amendment = createServerFn({method:"POST"}).middleware([re
    const result=await supabaseAdmin.from("v53_amendment_requests").update({status:data.approve?"Approved":"Rejected",decided_by:actor.profileId,decision_note:data.note,decided_at:new Date().toISOString()}).eq("id",data.id).eq("status","Pending").select().single();if(result.error)throw new Error(result.error.message);
    await logSystemEvent(actor.profileId,"V53 amendment decided",{requestId:data.id,approved:data.approve});return result.data;
  });
+

@@ -1,0 +1,15 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {workAlerts,registerAlerts} from '../src/lib/ia27-alerts.ts';
+import {buildPdfFromJpegs} from '../src/lib/ia27-pdf.ts';
+const catalog=[{id:'x',ref:'QA-01',kind:'activity',title:'Synthetic task'},{id:'o',ref:'IA-R09',kind:'register',title:'Observation'},{id:'c',ref:'QA-C',kind:'compliance',title:'Compliance'}];
+const now=Date.parse('2027-01-20T00:00:00Z'),t={id:'t',catalog_id:'x',assigned_to:'a',status:'Assigned',due_at:'2027-01-19T00:00:00Z',priority:'P1'};
+test('overdue visible task alert',()=>assert.equal(workAlerts([t],catalog,'a',()=>false,now)[0].kind,'Overdue'));
+test('verified work creates no alerts',()=>assert.equal(workAlerts([{...t,status:'Verified'}],catalog,'a',()=>false,now).length,0));
+test('unrelated employee cannot see another task',()=>assert.equal(workAlerts([t],catalog,'b',()=>false,now).length,0));
+test('only independent reviewer receives pending approval alert',()=>assert.equal(workAlerts([{...t,status:'Submitted'}],catalog,'b',()=>true,now)[0].kind,'Awaiting review'));
+test('due soon is separate from overdue',()=>assert.equal(workAlerts([{...t,due_at:'2027-01-23T00:00:00Z'}],catalog,'a',()=>false,now)[0].kind,'Due soon'));
+test('high open observation alert',()=>assert.equal(registerAlerts([{id:'o1',catalog_id:'o',owner_id:'a',status:'Verified',payload:{risk:'High',closure:'Open'},record_key:'QA'}],catalog,'a',()=>false,'2027-01-20')[0].priority,'P1'));
+test('verified closed observation suppressed',()=>assert.equal(registerAlerts([{id:'o1',catalog_id:'o',owner_id:'a',status:'Verified',payload:{risk:'High',closure:'Yes'},record_key:'QA'}],catalog,'a',()=>false,'2027-01-20').length,0));
+test('applicable overdue compliance alert',()=>assert.equal(registerAlerts([{id:'o1',catalog_id:'c',owner_id:'a',status:'Draft',payload:{applicable:'Yes',due:'2027-01-19'},record_key:'QA'}],catalog,'a',()=>false,'2027-01-20')[0].kind,'Compliance'));
+test('PDF xref points to actual objects and has two pages',()=>{const img={bytes:new Uint8Array([255,216,255,217]),width:1,height:1};const bytes=buildPdfFromJpegs([img,img]);const text=new TextDecoder('latin1').decode(bytes);assert.ok(text.startsWith('%PDF-1.4'));assert.ok(text.includes('/Count 2'));const xref=Number(text.match(/startxref\n(\d+)/)[1]);assert.equal(text.slice(xref,xref+4),'xref');const lines=text.slice(xref).split('\n');for(let i=1;i<=8;i++){const offset=Number(lines[2+i].slice(0,10));assert.equal(text.slice(offset,offset+String(i).length+6),i+' 0 obj');}});
