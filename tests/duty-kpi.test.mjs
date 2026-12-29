@@ -1,0 +1,13 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {summarizeDutyKpis} from './duty-kpi-extracted.ts';
+const roster={id:'r1',staff_id:'p1',shift_start:'08:00:00',shift_end:'17:00:00',active:true};
+const date='2027-01-04';
+const asOf=Date.parse('2027-01-05T12:00:00+05:30');
+const record={status:'Completed',submitted_at:'2027-01-04T16:30:00+05:30',evidence_reference:'E1',details:{duration_minutes:60}};
+test('complete, on-time and documented, duplicate ignored',()=>{const o={roster,date,record};assert.deepEqual(summarizeDutyKpis([o,o],asOf),[{staffId:'p1',assigned:1,due:1,completed:1,onTime:1,withEvidence:1,naPending:0,pending:0,minutes:60}]);});
+test('future shift and open shift excluded from due denominator',()=>{const a=summarizeDutyKpis([{roster,date:'2027-01-05'},{roster,date:'2027-01-06'}],asOf)[0];assert.equal(a.assigned,2);assert.equal(a.due,0);});
+test('night shift crossing midnight due at shift end',()=>{const o={roster:{...roster,shift_start:'19:00:00',shift_end:'07:00:00'},date,record:{...record,submitted_at:'2027-01-05T06:00:00+05:30'}};assert.equal(summarizeDutyKpis([o],Date.parse('2027-01-05T06:15:00+05:30'))[0].due,0);assert.equal(summarizeDutyKpis([o],asOf)[0].onTime,1);});
+test('N/A is pending and not treated as completed',()=>{const a=summarizeDutyKpis([{roster,date,record:{...record,status:'Not applicable'}}],asOf)[0];assert.equal(a.naPending,1);assert.equal(a.completed,0);assert.equal(a.pending,1);});
+test('exceptions count as performed, no evidence not counted',()=>{const a=summarizeDutyKpis([{roster,date,record:{...record,status:'Exception noted',evidence_reference:''}}],asOf)[0];assert.equal(a.completed,1);assert.equal(a.withEvidence,0);});
+test('future submissions not counted in point in time',()=>{const a=summarizeDutyKpis([{roster,date,record:{...record,submitted_at:'2027-01-06T08:00:00+05:30'}}],asOf)[0];assert.equal(a.completed,0);assert.equal(a.pending,1);});

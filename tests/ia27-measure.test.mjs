@@ -1,0 +1,18 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {scoreKpis} from '../src/lib/ia27-measure.ts';
+const period='2027-01',asOf=Date.parse('2027-02-01T00:00:00+05:30');
+const catalog=[{id:'a',kind:'activity',ref:'RT-01',title:'Task',basis:'SOP',details:{}},{id:'k',kind:'kpi',ref:'K1',title:'KPI',basis:'proposed',details:{}}];
+const approval={profile_id:'p',catalog_id:'k',period_key:period,target:1,weight:1,measure:'completion',scope_kind:'activity',scope_ref:''};
+const task={id:'t',assigned_to:'p',catalog_id:'a',period_key:period,due_at:'2027-01-02T12:00:00+05:30',status:'Verified',submitted_at:'2027-01-02T10:00:00+05:30',reviewed_at:'2027-01-03T08:00:00+05:30',reviewer_id:'q',accuracy:true,evidence:'E'};
+const run=(tasks,a=[approval],when=asOf,manual=[])=>scoreKpis(tasks,catalog,a,manual,'p',period,when);
+test('verified completion',()=>assert.equal(run([task]).score,1));
+test('missing supervisor review blocks final score',()=>assert.equal(run([{...task,status:'Submitted'}]).score,null));
+test('self approval rejected',()=>assert.equal(run([{...task,reviewer_id:'p'}]).score,null));
+test('unapproved weights block score',()=>assert.equal(run([task],[{...approval,weight:.9}]).score,null));
+test('missing assignments not assumed N/A',()=>assert.equal(run([]).score,null));
+test('incomplete month no final score',()=>assert.equal(run([task],[approval],Date.parse('2027-01-20')).score,null));
+test('approved N/A excluded',()=>assert.equal(run([task,{...task,id:'t2',status:'N/A approved'}]).score,1));
+test('changed linked source invalidates review',()=>assert.equal(run([{...task,source:'v53',source_version:'old',live_version:'new'}]).score,null));
+test('late task gets zero for timeliness',()=>assert.equal(run([{...task,submitted_at:'2027-01-02T13:00:00+05:30'}],[{...approval,measure:'timeliness'}]).score,0));
+test('manual verified rate',()=>assert.equal(run([],[{...approval,measure:'manual'}],asOf,[{profile_id:'p',catalog_id:'k',period_key:period,numerator:8,denominator:10,evidence:'E',reviewed_by:'q'}]).score,.8));
