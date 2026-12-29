@@ -48,8 +48,8 @@ begin
  insert into ia27_test_results values('legacy roster and record preserved',(select count(*)=1 from public.v53_duty_rosters where id=r) and (select count(*)=1 from public.v53_duty_records where roster_id=r),'Existing duty schema compatible');
 end $$;
 insert into ia27_test_results
-select 'RLS enabled for all six IA27 tables',count(*)=6 and bool_and(relrowsecurity),'No exposed unprotected table'
-from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind='r' and c.relname like 'ia27_%';
+select 'RLS enabled for all six initial IA27 tables',count(*)=6 and bool_and(relrowsecurity),'Initial workspace tables protected; later modules have their own assertions'
+from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind='r' and c.relname in ('ia27_catalog','ia27_role_map','ia27_tasks','ia27_task_history','ia27_kpi_approvals','ia27_manual_measurements');
 insert into ia27_test_results
 select 'anon and authenticated direct access revoked',bool_and(not has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE') and not has_table_privilege('authenticated',c.oid,'SELECT,INSERT,UPDATE,DELETE')),'Browser accesses server authorization only'
 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind='r' and c.relname like 'ia27_%';
