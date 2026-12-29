@@ -38,6 +38,38 @@ const dayAdd=(d:string,n:number)=>{const x=new Date(`${d}T12:00:00`);x.setDate(x
 const esc=(x:unknown)=>{const t=String(x??"");const safe=/^\s*[=+@-]/.test(t)&& !/^-?\d+(\.\d+)?$/.test(t.trim())?"'"+t:t;return '"'+safe.replaceAll('"','""')+'"'};
 function csvDownload(name:string, rows:unknown[][]){const content="\ufeff"+rows.map(row=>row.map(esc).join(",")).join("\r\n")+"\r\n";const url=URL.createObjectURL(new Blob([content],{type:"text/csv;charset=utf-8"}));const a=document.createElement("a");a.href=url;a.download=name;a.click();URL.revokeObjectURL(url)}
 const input="w-full rounded-md border border-input bg-background p-2 text-sm";
+
+type KpiDutyInput = {roster:{id:string;staff_id:string;shift_start:string;shift_end:string;active:boolean};date:string;record?:{status:string;submitted_at:string|null;evidence_reference:string;details:Record<string,string|number|boolean|null>}};
+type DutyKpiRow = {staffId:string;assigned:number;due:number;completed:number;onTime:number;withEvidence:number;naPending:number;pending:number;minutes:number};
+export function summarizeDutyKpis(occurrences:KpiDutyInput[],asOf:number):DutyKpiRow[]{
+  const byStaff=new Map<string,DutyKpiRow>();const seen=new Set<string>();
+  for(const o of occurrences){
+    const k=o.roster.id+"|"+o.date;if(seen.has(k))continue;seen.add(k);
+    const start=Date.parse(o.date+"T"+o.roster.shift_start.slice(0,5)+":00+05:30");
+    let end=Date.parse(o.date+"T"+o.roster.shift_end.slice(0,5)+":00+05:30");
+    if(!Number.isFinite(start)||!Number.isFinite(end))continue;
+    if(end<=start)end+=86400000;
+    const id=o.roster.staff_id;
+    let row=byStaff.get(id);
+    if(!row){row={staffId:id,assigned:0,due:0,completed:0,onTime:0,withEvidence:0,naPending:0,pending:0,minutes:0};byStaff.set(id,row)}
+    row.assigned++;
+    if(end>asOf)continue;
+    row.due++;
+    const r=o.record;const submitted=Date.parse(r?.submitted_at??"");
+    const validSubmission=Number.isFinite(submitted)&&submitted<=asOf;
+    const completed=validSubmission&&(r?.status==="Completed"||r?.status==="Exception noted");
+    if(validSubmission&&r?.status==="Not applicable")row.naPending++;
+    if(!completed){row.pending++;continue}
+    row.completed++;
+    if(submitted<=end)row.onTime++;
+    if(r?.evidence_reference?.trim())row.withEvidence++;
+    const minutes=Number(r?.details?.duration_minutes??0);
+    if(Number.isFinite(minutes)&&minutes>=0&&minutes<=1440)row.minutes+=minutes;
+  }
+  return [...byStaff.values()].sort((a,b)=>a.staffId.localeCompare(b.staffId));
+}
+const kpiRatio=(n:number,d:number)=>d?((100*n/d).toFixed(1)+"%"):"—";
+
 export function DutyAccountabilityV53(){
  const {profile}=useSession();const qc=useQueryClient();const companies=useCompanies();const companyList=companies.data??[];
  const [companyFilter,setCompanyFilter]=useState("all");const [period,setPeriod]=useState("Month");const [anchor,setAnchor]=useState(initial());const [from,setFrom]=useState(initial().slice(0,7)+"-01");const [to,setTo]=useState(initial());const [member,setMember]=useState("all");
@@ -97,6 +129,7 @@ export function DutyAccountabilityV53(){
    XLSX.writeFile(wb,`AuditNexa-Duties-${dates.from}-${dates.to}.xlsx`);
    toast.success(`Exported ${rows.length} duty assignments and ${items.length} item lines`);
  };
+ const kpiRows=summarizeDutyKpis(occurrences,Date.now());
  const submitted=occurrences.filter(x=>x.record?.submitted_at).length;
  const totalMinutes=occurrences.reduce((n,o)=>n+Number(o.record?.details?.duration_minutes??0),0);
  const deactivate=async(roster:Roster)=>{
@@ -114,6 +147,14 @@ export function DutyAccountabilityV53(){
   <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-xl font-semibold">Daily Duty Management</h2><p className="text-sm text-muted-foreground">One-time shifts by default · Multiple activities per shift · Recorded hours · Sri Lanka time</p></div><div className="flex gap-2"><Button variant="outline" onClick={exportReport}>Export Excel (summary + items)</Button>{profile.isAdmin&&<><Button variant="outline" onClick={()=>setActivitySeedOpen(!activitySeedOpen)}>Add verification activities</Button><Button onClick={()=>setRosterOpen(!rosterOpen)}>Assign duty</Button></>}</div></div>
   <div className="grid grid-cols-2 gap-3 md:grid-cols-4">{[["Assigned duties",occurrences.length],["Submitted",submitted],["Missing / pending",occurrences.length-submitted],["Exceptions",occurrences.filter(x=>x.record?.status==="Exception noted").length]].map(([a,b])=><div key={a} className="rounded-lg border p-3"><div className="text-xs text-muted-foreground">{a}</div><div className="text-2xl font-semibold">{b}</div></div>)}</div>
   <div className="flex flex-wrap items-end gap-3"><div><Label>Period</Label><select className={input} value={period} onChange={e=>setPeriod(e.target.value)}>{["Week","Month","Quarter","Year","Custom"].map(x=><option key={x}>{x}</option>)}</select></div>{period==="Custom"?<><div><Label>From</Label><Input type="date" value={from} onChange={e=>setFrom(e.target.value)}/></div><div><Label>To</Label><Input type="date" value={to} onChange={e=>setTo(e.target.value)}/></div></>:<div><Label>Reference date</Label><Input type="date" value={anchor} onChange={e=>setAnchor(e.target.value)}/></div>}<div><Label>Company</Label><select className={input} value={companyFilter} onChange={e=>setCompanyFilter(e.target.value)}><option value="all">All companies</option>{companyList.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></div>{profile.isAdmin&&<div><Label>Staff</Label><select className={input} value={member} onChange={e=>setMember(e.target.value)}><option value="all">All staff</option>{people.map(p=><option key={p.id} value={p.id}>{p.full_name}</option>)}</select></div>}</div>
+
+  <section className="space-y-3 rounded-lg border p-4">
+    <div><h3 className="font-semibold">Individual duty performance · live operational indicators</h3><p className="text-sm text-muted-foreground">Automatically calculated from the selected duty roster and its submitted work records. No duplicate entry. These are provisional operational indicators, not verified employee appraisal scores.</p></div>
+    <div className="grid grid-cols-2 gap-3 md:grid-cols-4">{[["Due duties",kpiRows.reduce((n,r)=>n+r.due,0)],["Completed / exception",kpiRows.reduce((n,r)=>n+r.completed,0)],["Completion rate",kpiRatio(kpiRows.reduce((n,r)=>n+r.completed,0),kpiRows.reduce((n,r)=>n+r.due,0))],["Awaiting completion / N/A",kpiRows.reduce((n,r)=>n+r.pending,0)]].map(([name,value])=><div key={name} className="rounded-lg border p-3"><div className="text-xs text-muted-foreground">{name}</div><div className="text-xl font-semibold">{value}</div></div>)}</div>
+    <div className="overflow-x-auto"><table className="w-full min-w-[900px] text-left text-sm"><thead className="bg-secondary"><tr>{["Employee","Assigned","Due","Completed","Completion","Current submission on time","Evidence recorded","Pending N/A","Pending","Hours"].map(h=><th key={h} className="p-2">{h}</th>)}</tr></thead><tbody>{kpiRows.map(r=><tr key={r.staffId} className="border-t"><td className="p-2 font-medium">{label(r.staffId)}</td><td className="p-2">{r.assigned}</td><td className="p-2">{r.due}</td><td className="p-2">{r.completed}</td><td className="p-2">{kpiRatio(r.completed,r.due)}</td><td className="p-2">{kpiRatio(r.onTime,r.due)}</td><td className="p-2">{kpiRatio(r.withEvidence,r.completed)}</td><td className="p-2">{r.naPending}</td><td className="p-2">{r.pending}</td><td className="p-2">{(r.minutes/60).toFixed(2)}</td></tr>)}</tbody></table>{kpiRows.length===0&&<p className="p-3 text-muted-foreground">No assignments in the selected period.</p>}</div>
+    <p className="text-xs text-muted-foreground">Future and open shifts are not due. Exception-noted submissions count as performed, not error-free. N/A remains pending until independent approval. Evidence presence is not review quality. Amendment timestamps can differ from the original submission time. Historical roster edits, the inactive filter and existing record limits can affect these provisional figures. Final scoring requires a locked assignment snapshot, supervisor review, approved exclusions and targets.</p>
+  </section>
+
   {profile.isAdmin&&<label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={showInactive} onChange={e=>setShowInactive(e.target.checked)}/>Show inactive assignments (history)</label>}
   <section className="space-y-3 rounded-lg border p-4"><h3 className="font-semibold">Daily duty allocation dashboard · Assigned vs recorded</h3><p className="text-sm">Total time recorded in this period: <strong>{(totalMinutes/60).toFixed(2)} hours</strong></p><p className="text-xs text-muted-foreground">This dashboard and the duty-entry table use the same assignments and submitted records. One-time duties appear on one shift date only. Legacy work logs remain available separately for historical reference.</p><div className="overflow-x-auto"><table className="w-full min-w-[650px] text-left text-xs"><thead className="bg-secondary"><tr><th className="p-2">Shift date</th>{people.filter(p=>member==="all"||p.id===member).filter(p=>occurrences.some(o=>o.roster.staff_id===p.id)).map(p=><th className="p-2" key={p.id}>{p.full_name}</th>)}</tr></thead><tbody>{calendarDays.map(day=><tr className="border-t" key={day}><td className="p-2 whitespace-nowrap">{day}</td>{people.filter(p=>member==="all"||p.id===member).filter(p=>occurrences.some(o=>o.roster.staff_id===p.id)).map(p=><td className="p-2 align-top" key={p.id}>{occurrences.filter(o=>o.date===day&&o.roster.staff_id===p.id).map(o=><div className="mb-1 rounded bg-secondary/70 p-2" key={o.roster.id}>{dutyName(o.roster.activity_id)}<div className="text-muted-foreground">{o.record?.status??"Scheduled · not recorded"}{o.record?.submitted_at?" · Submitted":""} · {Number(o.record?.details?.duration_minutes??0)} min</div></div>)}</td>)}</tr>)}</tbody></table>{calendarDays.length===0&&<p className="p-3 text-muted-foreground">No scheduled duties in this period.</p>}</div></section>
   {activitySeedOpen&&profile.isAdmin&&<section className="rounded-lg border p-4 space-y-2"><h3 className="font-semibold">Activity Master · Special verification duties</h3><p className="text-sm text-muted-foreground">Add the following two activities to the shared Activity Master. Existing matching activities will not be duplicated.</p>{activityKinds.map(a=><div key={a.kind} className="text-sm">{a.title} — {activities.some(x=>specialKind(x.title)===a.kind)?"Already available":"Not yet added"}</div>)}<Button onClick={()=>void addMissingActivities()} disabled={!missingActivityKinds.length}>Add {missingActivityKinds.length} missing activities</Button></section>}
@@ -145,3 +186,4 @@ export function DutyAccountabilityV53(){
   </div></div>}
  </div>
 }
+
