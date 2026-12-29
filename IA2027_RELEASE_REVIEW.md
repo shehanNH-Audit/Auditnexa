@@ -20,8 +20,16 @@ This branch is additive. Existing Daily Duty Management, audit lifecycle, authen
 - Calculation unit tests for normal and adverse scenarios.
 
 ## Remaining before final release
-- Full build/deployment & database verification against a staging database.
+- Full authenticated browser-to-database integration and regression testing against the isolated staging database. The deploy preview has built, but has not been connected to staging. Production migration is not authorized by these test results.
 - Structured transaction-level IA register forms, specialized strategic numerator/denominator trend dashboards, revenue recovery and outstanding-observation integration beyond generic work/evidence records.
 - Automated scheduling of all non-roster periodic activities, approved calendar/working-day rules, leave/reassignment with auditable snapshots and approved external-delay treatment.
 - Independent role-scoped KPI plan approval and monthly locking snapshots beyond current verified calculation; no final appraisal or grade is represented until these conditions are approved.
 - Native PDF export and notifications. Browser print is available in the workspace.
+
+## Isolated staging database test result
+- Created a schema-only baseline of the eight relevant existing dependency tables in a separate free project. The baseline is for isolated staging only; never execute it in production.
+- Applied the six-table workspace migration successfully, with RLS enabled for all six tables and direct browser-role access revoked.
+- Ran `tests/ia27-staging-db.sql` against synthetic data: all 16 assertions passed, including duplicate prevention, independent review and approval, constraint validation, stale revisions, cross-company integrity, legacy record preservation, original-duty linking, task history and grants.
+- Test fixtures were rolled back; no actual employee, audit or hospital data was copied to staging. No Auth accounts were created by the test.
+- Earlier 16 isolated calculation checks passed. These tests do not establish complete end-to-end authorization, authenticated workflow or regression readiness.
+- Production main branch and database remain unchanged; no production migration or release was performed.
