@@ -32,6 +32,16 @@ export function parseIA27(sheets:Record<string,unknown[][]>):ImportLine[]{
    result.push({kind:c.kind,ref,title,basis,details});
   }
  }
+ // Add all sub-measure definitions once, using the first reporting month only.
+ const results=sheets['Strategic Results'];
+ if(!results)throw Error('Missing Strategic Results worksheet.');
+ const first=results.slice(6).filter(r=>text(r[1])==='Jan');
+ if(first.length!==43)throw Error('Expected 43 strategic measure definitions.');
+ for(const group of result.filter(r=>r.kind==='strategic')){
+  const list=first.filter(r=>text(r[2])===group.ref).map((r,i)=>({id:group.ref+'-'+String(i+1).padStart(2,'0'),title:text(r[3]),type:text(r[4]),numerator:text(r[5]),denominator:text(r[6])}));
+  if(!list.length)throw Error('Missing measures for '+group.ref);
+  group.details.measures=JSON.stringify(list);
+ }
  const counts=Object.fromEntries(config.map(c=>[c.kind,result.filter(r=>r.kind===c.kind).length]));
  if(counts.activity!==63||counts.finance!==26||counts.register!==12||counts.strategic!==18||counts.kpi!==62)throw Error('Workbook count mismatch; expected 63 activities, 26 finance procedures, 12 registers, 18 strategic groups and 62 KPIs. Got '+JSON.stringify(counts));
  if(new Set(result.map(r=>r.kind+'|'+r.ref)).size!==result.length)throw Error('Duplicate reference in master data.');
