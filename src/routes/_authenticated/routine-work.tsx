@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { DutyAccountabilityV53 } from "@/components/DutyAccountabilityV53";
+import { IA2027Workspace } from "@/components/IA2027Workspace";
 import { AppShell } from "@/components/AppShell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -130,22 +131,22 @@ function RoutineWorkPage() {
   }
 
   return <AppShell title="Daily Duty Management" subtitle="One connected place for daily, monthly, periodic and surprise assurance duties. Operational controls remain owned by management."
-    actions={tab !== "Daily Duty Management" ? <Button size="sm" variant="outline" onClick={exportCsv}>Export legacy CSV</Button> : undefined}>
-    {tab !== "Daily Duty Management" && <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+    actions={tab !== "Daily Duty Management" && tab !== "2027 Management" ? <Button size="sm" variant="outline" onClick={exportCsv}>Export legacy CSV</Button> : undefined}>
+    {tab !== "Daily Duty Management" && tab !== "2027 Management" && <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
       <Metric label="Today's logs" value={stats.today} />
       <Metric label="Completed logs" value={stats.done} />
       <Metric label="Exceptions" value={stats.exceptions} />
       <Metric label="Awaiting review" value={stats.pendingReview} />
     </div>}
     <div className="mt-6 flex flex-wrap items-center gap-2 border-b border-border pb-3">
-      {["Daily Duty Management","Activity Master"].map(t => <button key={t} onClick={() => { setTab(t); if (t === "Daily") setFilterMode("Day"); else if (t === "Monthly") setFilterMode("Month"); else setFilterMode("All dates"); }} className={`rounded-md px-3 py-2 text-sm ${tab===t ? "bg-primary text-primary-foreground" : "bg-secondary text-secondary-foreground"}`}>{t}</button>)}
+      {["Daily Duty Management","Activity Master","2027 Management"].map(t => <button key={t} onClick={() => { setTab(t); if (t === "Daily") setFilterMode("Day"); else if (t === "Monthly") setFilterMode("Month"); else setFilterMode("All dates"); }} className={`rounded-md px-3 py-2 text-sm ${tab===t ? "bg-primary text-primary-foreground" : "bg-secondary text-secondary-foreground"}`}>{t}</button>)}
       <div className="ml-auto flex gap-2">
-        {tab !== "Activity Master" && tab !== "Daily Duty Management" && <Button size="sm" onClick={() => { setEditingLog(null); setActivityId(activeActivities[0]?.id ?? (profile.isAdmin ? NEW_ACTIVITY : "")); setNewActivityTitle(""); setShowLogForm(true); }}>+ Record my daily work</Button>}
+        {tab !== "Activity Master" && tab !== "Daily Duty Management" && tab !== "2027 Management" && <Button size="sm" onClick={() => { setEditingLog(null); setActivityId(activeActivities[0]?.id ?? (profile.isAdmin ? NEW_ACTIVITY : "")); setNewActivityTitle(""); setShowLogForm(true); }}>+ Record my daily work</Button>}
         {tab === "Activity Master" && profile.isAdmin && <Button size="sm" onClick={() => { setEditingActivity(null); setShowActivityForm(true); }}>Add activity</Button>}
       </div>
     </div>
 
-    {tab === "Daily Duty Management" ? <DutyAccountabilityV53 /> : tab === "Activity Master" ? <>
+    {tab === "2027 Management" ? <IA2027Workspace /> : tab === "Daily Duty Management" ? <DutyAccountabilityV53 /> : tab === "Activity Master" ? <>
       <div className="my-4"><Input placeholder="Search activities..." value={search} onChange={e=>setSearch(e.target.value)} /></div>
       <div className="overflow-x-auto rounded-lg border border-border"><table className="w-full text-sm"><thead className="bg-secondary/60 text-left"><tr>{["Activity","Category / audit linkage","Responsible","Frequency","Status",""].map(x=><th key={x} className="p-3">{x}</th>)}</tr></thead><tbody>
       {filteredActivities.map(a=><tr key={a.id} className="border-t border-border"><td className="p-3 font-medium">{a.title}<div className="text-xs text-muted-foreground">{a.treatment}</div></td><td className="p-3">{a.category}<div className="text-xs text-muted-foreground">{a.audit_linkage}</div></td><td className="p-3">{a.responsible}</td><td className="p-3">{a.frequency}</td><td className="p-3"><span className="rounded bg-secondary px-2 py-1 text-xs">{a.source_status}{!a.active ? " · Inactive" : ""}</span></td><td className="p-3">{profile.isAdmin && <Button size="sm" variant="outline" onClick={()=>{setEditingActivity(a);setShowActivityForm(true);}}>Edit</Button>}</td></tr>)}
@@ -226,3 +227,4 @@ function Metric({label,value}:{label:string;value:number}) { return <div classNa
 function Modal({title,children,onClose}:{title:string;children:ReactNode;onClose:()=>void}) { return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"><div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-xl border border-border bg-background p-5 shadow-xl"><div className="mb-4 flex items-center justify-between"><h2 className="font-semibold">{title}</h2><Button variant="ghost" size="sm" type="button" onClick={onClose}>Close</Button></div>{children}</div></div>; }
 function Field({label,name,value,type="text",required=false}:{label:string;name:string;value?:string;type?:string;required?:boolean}) { return <div className="space-y-1"><Label htmlFor={name}>{label}</Label><Input id={name} name={name} type={type} required={required} defaultValue={value ?? ""}/></div>; }
 function SelectField({label,name,value,options}:{label:string;name:string;value:string;options:string[]}) { return <div className="space-y-1"><Label>{label}</Label><select name={name} className={inputClass} defaultValue={value}>{options.map(o=><option key={o}>{o}</option>)}</select></div>; }
+

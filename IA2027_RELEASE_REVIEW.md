@@ -1,0 +1,27 @@
+# AuditNexa 2027 workspace — staged release
+
+This branch is additive. Existing Daily Duty Management, audit lifecycle, authentication, legacy data and dashboards remain in place. The new tab is **Daily Duty Management → 2027 Management**. No hospital SOP content, employee names, user records, figures, or approved thresholds are committed to this public repository.
+
+## Staging sequence (do not deploy directly to production)
+1. Obtain and test a private database backup, including authorization and existing tables; record counts before/after. Do not export secrets or patient information into Git.
+2. Run the new SQL review file `database-record/IA2027_REVIEW_ONLY.sql` on an isolated staging database with the existing schema. It creates only new ia27 objects, enables RLS, revokes browser-role grants and provides service-role access.
+3. Run application build, isolated tests and integration tests with an administrator, a supervisor, a staff member and a user allocated to a different company. Existing features must pass regression tests. Test missing migration behavior, amendments invalidating review, concurrent updates, self-review rejection, N/A requests, month boundaries, overnight shifts and cross-company access.
+4. Import the private 2027 workbook through the administration tab. The parser imports 300 catalog entries, including 63 activity references, 26 finance procedures, 12 register definitions, 18 strategic indicator groups, 19 Manager duties, 11 role slots, 62 KPI definitions, 19 compliance entries, 20 implementation actions, 40 dashboard deliveries and 10 clarification items. This is a definition import, not a migration of actual values. Confirm the workbook version and approve SOP clarifications before operational use.
+5. Map existing employees to role slots with independent reviewers. Never create another account for the same employee or change the current admin permissions. Link existing duty rosters to SOP references; this snapshots the selected month's occurrences without duplicating completion. Assign periodic duties, dashboard deadlines, finance/calendar items and implementation actions using confirmed dates.
+6. Configure independent measurement method, scope, target and weight by employee/month; do not assume proposed targets were approved. Month-end scores remain provisional pending complete reviews, 100% weight and every assigned KPI definition being approved. Non-automatable measures require evidence and independent reviewer.
+7. Release after acceptance testing; preserve a known-good deployed version. Roll back application if necessary without dropping the new tables or losing records.
+
+## Implemented in this branch
+- Read-only live daily duty indicators in the existing duty page.
+- Private workbook ingestion and catalogue browsing, company-scoped role mapping, task allocation and monthly linking of existing V53 roster occurrences.
+- Evidence-based planned task submissions, supervisor review/rework/N/A decisions, optimistic revision check and task history; stale linked duty review is invalidated automatically.
+- Role-based KPI approval, calculation and independent manual measurement.
+- Overview counts, categorized completion progress, XLSX export and browser print.
+- Calculation unit tests for normal and adverse scenarios.
+
+## Remaining before final release
+- Full build/deployment & database verification against a staging database.
+- Structured transaction-level IA register forms, specialized strategic numerator/denominator trend dashboards, revenue recovery and outstanding-observation integration beyond generic work/evidence records.
+- Automated scheduling of all non-roster periodic activities, approved calendar/working-day rules, leave/reassignment with auditable snapshots and approved external-delay treatment.
+- Independent role-scoped KPI plan approval and monthly locking snapshots beyond current verified calculation; no final appraisal or grade is represented until these conditions are approved.
+- Native PDF export and notifications. Browser print is available in the workspace.
