@@ -1243,7 +1243,10 @@ export const saveV53Roster = createServerFn({method:"POST"}).middleware([require
    const company=await supabaseAdmin.from("companies").select("id").eq("id",data.company_id).maybeSingle();if(company.error||!company.data)throw new Error("Select a valid company");
    const {id,...fields}=data;const q=id?await supabaseAdmin.from("v53_duty_rosters").update(fields).eq("id",id).select().single():await supabaseAdmin.from("v53_duty_rosters").insert({...fields,created_by:actor.profileId}).select().single();
    if(q.error) throw new Error(q.error.message);
-   await logSystemEvent(actor.profileId,"V53 roster saved",{rosterId:q.data.id});return q.data;
+   await logSystemEvent(actor.profileId,"V53 roster saved",{rosterId:q.data.id});
+   // The existing roster is saved first. Failure to link never blocks daily duty operations.
+   try{const sync=await (supabaseAdmin as unknown as import("@supabase/supabase-js").SupabaseClient).rpc("ia27_sync_roster",{p_roster:q.data.id,p_actor:actor.profileId});
+   return {...q.data,ia27_link:sync.error?{status:"failed",linked:0}:sync.data};}catch{return {...q.data,ia27_link:{status:"failed",linked:0}};}
  });
 export const assignV53RosterCompany = createServerFn({method:"POST"}).middleware([requireSupabaseAuth])
  .inputValidator((x:unknown)=>z.object({roster_id:uuid,company_id:uuid,reason:z.string().trim().min(10)}).parse(x))
@@ -1260,7 +1263,8 @@ export const assignV53RosterCompany = createServerFn({method:"POST"}).middleware
    const event=await supabaseAdmin.from("v53_duty_events").insert({roster_id:data.roster_id,actor_id:actor.profileId,event_type:"Administrator mapped duty company",before_data:before.data,after_data:updated.data,reason:data.reason});
    if(event.error)throw new Error("Company mapped but audit event failed: "+event.error.message);
    await logSystemEvent(actor.profileId,"V53 company mapped",{rosterId:data.roster_id,companyId:data.company_id,reason:data.reason});
-   return updated.data;
+   try{const sync=await (supabaseAdmin as unknown as import("@supabase/supabase-js").SupabaseClient).rpc("ia27_sync_roster",{p_roster:data.roster_id,p_actor:actor.profileId});
+   return {...updated.data,ia27_link:sync.error?{status:"failed",linked:0}:sync.data};}catch{return {...updated.data,ia27_link:{status:"failed",linked:0}};}
  });
 export const deactivateV53Roster = createServerFn({method:"POST"}).middleware([requireSupabaseAuth])
  .inputValidator((x:unknown)=>z.object({roster_id:uuid,reason:z.string().trim().min(10).max(1000)}).parse(x))
@@ -1277,7 +1281,8 @@ export const deactivateV53Roster = createServerFn({method:"POST"}).middleware([r
    const event=await supabaseAdmin.from("v53_duty_events").insert({roster_id:data.roster_id,actor_id:actor.profileId,event_type:"Administrator deactivated recurring assignment",before_data:existing.data,after_data:updated.data,reason:data.reason});
    if(event.error)throw new Error("Assignment deactivated but audit event failed: "+event.error.message);
    await logSystemEvent(actor.profileId,"V53 roster deactivated",{rosterId:data.roster_id,reason:data.reason});
-   return updated.data;
+   try{const sync=await (supabaseAdmin as unknown as import("@supabase/supabase-js").SupabaseClient).rpc("ia27_sync_roster",{p_roster:data.roster_id,p_actor:actor.profileId});
+   return {...updated.data,ia27_link:sync.error?{status:"failed",linked:0}:sync.data};}catch{return {...updated.data,ia27_link:{status:"failed",linked:0}};}
  });
 export const saveV53Duty = createServerFn({method:"POST"}).middleware([requireSupabaseAuth])
  .inputValidator((x:unknown)=>z.object({roster_id:uuid,shift_date:v53Date,status:z.enum(["In progress","Completed","Exception noted","Not applicable"]),duty_type:v53Types,details:v53Details,item_lines:z.array(v53Line).max(250).default([]),summary:z.string().trim().max(5000).default(""),exceptions:z.string().trim().max(5000).default(""),evidence_reference:z.string().trim().max(1000).default("")}).parse(x))

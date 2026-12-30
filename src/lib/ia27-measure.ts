@@ -1,5 +1,5 @@
 export type Measure = 'completion'|'timeliness'|'accuracy'|'documentation'|'manual';
-export type Task = {id:string;assigned_to:string;catalog_id:string;due_at:string;period_key:string;status:string;submitted_at:string|null;reviewed_at:string|null;reviewer_id:string|null;accuracy:boolean|null;evidence:string;source?:string;source_version?:string|null;live_version?:string|null};
+export type Task = {id:string;assigned_to:string;catalog_id:string;due_at:string;period_key:string;status:string;submitted_at:string|null;reviewed_at:string|null;reviewer_id:string|null;accuracy:boolean|null;evidence:string;source?:string;source_version?:string|null;live_version?:string|null;withdrawn_at?:string|null};
 export type Catalog = {id:string;kind:string;ref:string;title:string;basis:string;details:Record<string,unknown>};
 export type Approval = {profile_id:string;catalog_id:string;period_key:string;target:number;weight:number;measure:Measure;scope_kind:string;scope_ref:string};
 export type Manual = {profile_id:string;catalog_id:string;period_key:string;numerator:number;denominator:number;evidence:string;reviewed_by:string};
@@ -8,7 +8,7 @@ export function excluded(t:Task){return t.status==='N/A approved' && !!t.reviewe
 export function scoreKpis(tasks:Task[],catalog:Catalog[],approvals:Approval[],manual:Manual[],profile:string,period:string,asOf:number){
  const plan=approvals.filter(a=>a.profile_id===profile&&a.period_key===period);
  const rows=plan.map(a=>{
-  const candidates=tasks.filter(t=>t.assigned_to===profile&&t.period_key===period&&Date.parse(t.due_at)<=asOf)
+  const candidates=tasks.filter(t=>!t.withdrawn_at&&t.assigned_to===profile&&t.period_key===period&&Date.parse(t.due_at)<=asOf)
    .filter(t=>{const c=catalog.find(x=>x.id===t.catalog_id);return !!c&&(!a.scope_kind||c.kind===a.scope_kind)&&(!a.scope_ref||c.ref===a.scope_ref)})
    ;
   const due=candidates.filter(t=>!excluded(t));

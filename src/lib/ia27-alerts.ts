@@ -9,7 +9,7 @@ export function workAlerts(tasks:AlertTask[],catalog:Def[],actorId:string,canRev
  const alerts:Alert[]=[];
  for(const t of tasks){
   if(t.assigned_to!==actorId&&!canReviewOwner(t.assigned_to))continue;
-  if(['Verified','N/A approved'].includes(t.status))continue;
+  if(['Verified','N/A approved','Withdrawn'].includes(t.status))continue;
   const c=catalog.find(x=>x.id===t.catalog_id),title=c?c.ref+' · '+c.title:'Assigned work';
   const push=(kind:Alert['kind'],detail:string,p:Alert['priority']=priority(t.priority))=>alerts.push({id:t.id+':'+kind,kind,priority:p,title,detail,subjectId:t.id});
   if(t.status==='Submitted'||t.status==='N/A requested'){if(t.assigned_to!==actorId&&canReviewOwner(t.assigned_to))push('Awaiting review','Independent review is required.');continue;}
