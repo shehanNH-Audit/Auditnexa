@@ -11,7 +11,7 @@ import {fieldsFor,measures,calculated,measureActual,scheduleDates,type Payload,t
 import type {Catalog,Task} from '@/lib/ia27-measure';
 type Person={id:string;full_name:string};
 type Mapping={profile_id:string;supervisor_id:string|null};
-type Entry={id:string;catalog_id:string;task_id:string|null;owner_id:string;period_key:string;record_key:string;record_date:string;measure_id:string;payload:Payload;evidence:string;status:string;revision:number;review_note:string};
+type Entry={id:string;catalog_id:string;task_id:string|null;owner_id:string;period_key:string;record_key:string;record_date:string;measure_id:string;payload:Payload;evidence:string;status:string;revision:number;review_note:string;offline_entry?:{entered_by:string;entered_at:string;reason:string}|null};
 type Duty=Task&{priority:string;source:string};
 const input='w-full rounded-md border border-input bg-background px-3 py-2 text-sm';
 const panel='space-y-3 rounded-lg border border-border bg-card p-4';
@@ -31,6 +31,7 @@ const tabFilter:Record<string,(c:Catalog)=>boolean>={
  'SOP decisions':c=>c.kind==='clarification',
 };
 export function IA2027Operations({company,period,catalog,tasks,people,mapping,actorId,isAdmin}:{company:string;period:string;catalog:Catalog[];tasks:Duty[];people:Person[];mapping:Mapping[];actorId:string;isAdmin:boolean}){
+ const [entryOwner,setEntryOwner]=useState(actorId),[offlineReason,setOfflineReason]=useState('');
  const [tab,setTab]=useState(tabs[0]),[catId,setCat]=useState(''),[entryId,setEntry]=useState(''),[measureId,setMeasure]=useState(''),[key,setKey]=useState(''),[recordDate,setDate]=useState(''),[taskId,setTask]=useState(''),[values,setValues]=useState<Payload>({}),[evidence,setEvidence]=useState(''),[note,setNote]=useState('');
  const [assignee,setAssignee]=useState(''),[cadence,setCadence]=useState<Cadence>('Monthly'),[start,setStart]=useState(''),[end,setEnd]=useState(''),[time,setTime]=useState(''),[weekdays,setDays]=useState<number[]>([]),[excluded,setExcluded]=useState(''),[priority,setPriority]=useState(''),[confirm,setConfirm]=useState(false);
  const loader=useServerFn(loadIA27Operations),changer=useServerFn(changeIA27Operations),qc=useQueryClient();
@@ -40,8 +41,8 @@ export function IA2027Operations({company,period,catalog,tasks,people,mapping,ac
  const type=selected?.kind??'',ref=selected?.ref??'',measureList=measures(selected?.details??{}),measure=measureList.find(m=>m.id===(current?.measure_id||measureId));
  const fields=fieldsFor(type,ref,measure);
  const person=(id:string)=>people.find(p=>p.id===id)?.full_name??'Employee';
- const reset=()=>{setCat('');setEntry('');setMeasure('');setKey('');setDate('');setTask('');setValues({});setEvidence('');setNote('');setConfirm(false)};
- const open=(e:Entry)=>{setEntry(e.id);setCat(e.catalog_id);setMeasure(e.measure_id);setKey(e.record_key);setDate(e.record_date);setTask(e.task_id??'');setValues({...e.payload});setEvidence(e.evidence);setNote('')};
+ const reset=()=>{setEntryOwner(actorId);setOfflineReason('');setCat('');setEntry('');setMeasure('');setKey('');setDate('');setTask('');setValues({});setEvidence('');setNote('');setConfirm(false)};
+ const open=(e:Entry)=>{setEntryOwner(e.owner_id);setOfflineReason('');setEntry(e.id);setCat(e.catalog_id);setMeasure(e.measure_id);setKey(e.record_key);setDate(e.record_date);setTask(e.task_id??'');setValues({...e.payload});setEvidence(e.evidence);setNote('')};
  const criteria=tabFilter[tab],available=criteria?catalog.filter(criteria):[];
  const filtered=entries.filter(e=>available.some(c=>c.id===e.catalog_id));
  const byRef=(e:Entry)=>catalog.find(c=>c.id===e.catalog_id)?.ref??'';
@@ -50,10 +51,11 @@ export function IA2027Operations({company,period,catalog,tasks,people,mapping,ac
  const isHistoric=['Outstanding observations','Revenue assurance','Compliance','Register forms','Implementation tracker','SOP decisions'].includes(tab);
  const displayed=filtered.filter(e=>isHistoric||e.period_key===period);
  const existingOnly=type==='register'&&['IA-R01','IA-R07','IA-R11'].includes(ref);
- const editable=!current||current.owner_id===actorId&&['Draft','Rework'].includes(current.status);
+ const owner=current?.owner_id??entryOwner,proxy=owner!==actorId&&isAdmin;
+ const editable=!current||(current.owner_id===actorId||proxy)&&['Draft','Rework'].includes(current.status);
  const reviewer=current&&current.owner_id!==actorId&&(isAdmin||mapping.find(m=>m.profile_id===current.owner_id)?.supervisor_id===actorId);
  const pending=mutation.isPending;
- const save=(submit:boolean)=>mutation.mutate(current?{op:'edit',id:current.id,revision:current.revision,payload:values,evidence,submit}:{op:'entry',catalog_id:catId,task_id:taskId||null,measure_id:measureId,record_key:key,record_date:recordDate,payload:values,evidence,submit});
+ const save=(submit:boolean)=>mutation.mutate(current?{op:'edit',id:current.id,revision:current.revision,payload:values,evidence,submit,...(proxy?{offline_reason:offlineReason}:{})}:{op:'entry',catalog_id:catId,task_id:taskId||null,measure_id:measureId,record_key:key,record_date:recordDate,payload:values,evidence,submit,owner_id:owner,...(proxy?{offline_reason:offlineReason}:{})});
  const dates=useMemo(()=>{try{return scheduleDates(start,end,cadence,weekdays,time,excluded.split(/[\s,]+/).filter(Boolean))}catch{return []}},[start,end,cadence,weekdays,time,excluded]);
  const observations=entries.filter(e=>byRef(e)==='IA-R09'),revenue=entries.filter(e=>byRef(e)==='IA-R12'&&e.status==='Verified'&&e.payload.finance_confirmed==='Yes');
  const sum=(k:string)=>{const xs=revenue.map(r=>r.payload[k]).filter((v):v is number=>typeof v==='number');return xs.length?xs.reduce((a,b)=>a+b,0):null};
@@ -100,12 +102,15 @@ tab==='Recurring schedule'?<section className={panel}><h3 className="font-semibo
  {!current&&type==='strategic'&&<Field label="Measure"><select className={input} value={measureId} onChange={e=>{setMeasure(e.target.value);setValues({})}}><option value="">Select</option>{measureList.map(m=><option key={m.id} value={m.id}>{m.title} ({m.type})</option>)}</select></Field>}
  {fields.length>0&&<><div className="grid gap-3 sm:grid-cols-2">
  <Field label="Unique source record / case reference"><input className={input} value={key} disabled={!!current} onChange={e=>setKey(e.target.value)}/></Field><Field label="Record date"><input className={input} type="date" min={period+'-01'} max={period+'-31'} value={recordDate} disabled={!!current} onChange={e=>setDate(e.target.value)}/></Field>
- {!current&&<Field label="Optional link to your existing assigned work"><select className={input} value={taskId} onChange={e=>{setTask(e.target.value);const t=tasks.find(x=>x.id===e.target.value);if(t?.evidence)setEvidence(t.evidence)}}><option value="">No linked task</option>{tasks.filter(t=>t.assigned_to===actorId&&(type!=='finance'||t.catalog_id===catId)).map(t=><option key={t.id} value={t.id}>{catalog.find(c=>c.id===t.catalog_id)?.title} · {t.due_at.slice(0,10)}</option>)}</select></Field>}
+ {isAdmin&&!current&&<Field label="Record owner"><select className={input} value={entryOwner} onChange={e=>{setEntryOwner(e.target.value);setTask('');setOfflineReason('')}}><option value={actorId}>My own record</option>{people.filter(p=>p.id!==actorId).map(p=><option key={p.id} value={p.id}>{p.full_name}</option>)}</select></Field>}
+ {current?.offline_entry&&<p className="text-sm">Offline entry by {person(current.offline_entry.entered_by)} · {current.offline_entry.reason}</p>}
+ {proxy&&editable&&<Field label="Offline source / reason (required)"><textarea className={input} value={offlineReason} onChange={e=>setOfflineReason(e.target.value)}/></Field>}
+ {!current&&<Field label="Optional link to selected employee's existing assigned work"><select className={input} value={taskId} onChange={e=>{setTask(e.target.value);const t=tasks.find(x=>x.id===e.target.value);if(t?.evidence)setEvidence(t.evidence)}}><option value="">No linked task</option>{tasks.filter(t=>t.assigned_to===owner&&(type!=='finance'||t.catalog_id===catId)).map(t=><option key={t.id} value={t.id}>{catalog.find(c=>c.id===t.catalog_id)?.title} · {t.due_at.slice(0,10)}</option>)}</select></Field>}
  {fields.map(f=><Field key={f.key} label={f.label+(f.required?' *':'')}>{f.type==='choice'?<select className={input} disabled={!editable} value={String(values[f.key]??'')} onChange={e=>setValues(v=>({...v,[f.key]:e.target.value}))}><option value="">Select</option>{f.options?.map(o=><option key={o}>{o}</option>)}</select>:<input className={input} disabled={!editable} type={f.type} step={f.type==='number'?'any':undefined} min={f.min} value={values[f.key]??''} onChange={e=>setValues(v=>({...v,[f.key]:f.type==='number'&&e.target.value!==''?Number(e.target.value):e.target.value}))}/>}</Field>)}</div>
  <Field label="Evidence reference (no patient identifiers)"><textarea className={input} readOnly={!editable} value={evidence} onChange={e=>setEvidence(e.target.value)}/></Field>
  {Object.entries(calculated(ref,values,current?.status??'Draft',asOf)).map(([k,v])=><p key={k} className="text-sm font-medium">{k}: {number(v)}</p>)}
  {measure&&<p className="text-sm">Calculated actual: {measureActual(measure.type,values)===null?'—':measure.type==='Rate'?((measureActual(measure.type,values)??0)*100).toFixed(1)+'%':number(measureActual(measure.type,values))}</p>}
- {editable&&<div className="flex gap-2"><Button variant="outline" disabled={pending||!key||!recordDate} onClick={()=>save(false)}>Save draft</Button><Button disabled={pending||!key||!recordDate||!evidence.trim()} onClick={()=>save(true)}>Submit for review</Button></div>}
+ {editable&&<div className="flex gap-2"><Button variant="outline" disabled={pending||!key||!recordDate||(proxy&&offlineReason.trim().length<10)} onClick={()=>save(false)}>Save draft</Button><Button disabled={pending||!key||!recordDate||!evidence.trim()||(proxy&&offlineReason.trim().length<10)} onClick={()=>save(true)}>Submit for review</Button></div>}
  {current&&((reviewer&&current.status==='Submitted')||(current.owner_id===actorId&&current.status==='Verified'))&&<><Field label="Independent review / amendment reason"><textarea className={input} value={note} onChange={e=>setNote(e.target.value)}/></Field><div className="flex flex-wrap gap-2">{reviewer&&current.status==='Submitted'?<><Button disabled={pending||note.trim().length<5} onClick={()=>mutation.mutate({op:'review',id:current.id,revision:current.revision,decision:'Verified',note})}>Verify record</Button><Button variant="outline" disabled={pending||note.trim().length<5} onClick={()=>mutation.mutate({op:'review',id:current.id,revision:current.revision,decision:'Rework',note})}>Return for rework</Button></>:<Button variant="outline" disabled={pending||note.trim().length<5} onClick={()=>mutation.mutate({op:'amend',id:current.id,revision:current.revision,note})}>Reopen for amendment</Button>}</div></>}
  {current?.review_note&&<p className="text-sm">Review history note: {current.review_note}</p>}
  </>}</>}</>}

@@ -2,6 +2,7 @@ import { createServerFn } from '@tanstack/react-start';
 import { z } from 'zod';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { scoreKpis, type Task, type Approval, type Catalog, type Manual } from './ia27-measure';
+import { offlineEntry } from './ia27-offline';
 import { rosterMonthDates } from './ia27-rosters';
 import { requireSupabaseAuth } from '@/integrations/supabase/auth-middleware';
 const uuid=z.string().uuid();
@@ -17,8 +18,8 @@ const action=z.discriminatedUnion('op',[
  common.extend({op:z.literal('map'),profile_id:uuid,role_ref:z.string().min(1).max(180),supervisor_id:uuid.nullable()}),
  common.extend({op:z.literal('assign'),catalog_id:uuid,assigned_to:uuid,due_at:z.string().datetime({offset:true}),priority:z.enum(['P1','P2','P3','P4'])}),
  common.extend({op:z.literal('link'),catalog_id:uuid,roster_id:uuid,shift_date:day.optional(),priority:z.enum(['P1','P2','P3','P4'])}),
- common.extend({op:z.literal('submit'),id:uuid,revision:z.number().int().min(0),status:z.enum(['In progress','Submitted','N/A requested']),evidence:z.string().trim().max(4000),result:z.string().trim().max(10000)}),
- common.extend({op:z.literal('review'),id:uuid,revision:z.number().int().min(0),decision:z.enum(['Verified','Rework','N/A approved']),accuracy:z.boolean(),note:z.string().trim().min(5).max(4000)}),
+ common.extend({op:z.literal('submit'),id:uuid,revision:z.number().int().min(0),status:z.enum(['In progress','Submitted','N/A requested']),evidence:z.string().trim().max(4000),result:z.string().trim().max(10000),offline_reason:z.string().trim().max(1000).optional(),reported_at:z.string().datetime({offset:true}).nullable().optional()}),
+ common.extend({op:z.literal('review'),id:uuid,revision:z.number().int().min(0),decision:z.enum(['Verified','Rework','N/A approved']),accuracy:z.boolean(),confirm_offline_time:z.boolean().optional(),note:z.string().trim().min(5).max(4000)}),
  common.extend({op:z.literal('approve'),profile_id:uuid,catalog_id:uuid,target:z.number().gt(0).lte(1),weight:z.number().gt(0).lte(1),measure:z.enum(['completion','timeliness','accuracy','documentation','manual']),scope_kind:z.union([kind,z.literal('')]),scope_ref:z.string().max(180)}),
  common.extend({op:z.literal('snapshot'),profile_id:uuid,note:z.string().trim().min(5).max(4000)}),
  common.extend({op:z.literal('reassign'),id:uuid,revision:z.number().int().min(0),assigned_to:uuid,note:z.string().trim().min(5).max(4000)}),
@@ -50,7 +51,7 @@ async function rows(db:SupabaseClient,table:string,company:string,periodKey?:str
 }
 async function getLive(db:SupabaseClient,task:{source:string;roster_id:string;shift_date:string;assigned_to:string}){
  if(task.source!=='v53')return null;
- const r=ensure(await db.from('v53_duty_records').select('status,submitted_at,updated_at,evidence_reference,summary,staff_id').eq('roster_id',task.roster_id).eq('shift_date',task.shift_date).maybeSingle());
+ const r=ensure(await db.from('v53_duty_records').select('status,submitted_at,updated_at,evidence_reference,summary,staff_id,offline_entry').eq('roster_id',task.roster_id).eq('shift_date',task.shift_date).maybeSingle());
  return r&&r.staff_id===task.assigned_to?r:null;
 }
 async function workspace(db:SupabaseClient,actor:{profileId:string;isAdmin:boolean},members:Set<string>,data:{company_id:string;period_key:string}){
@@ -73,7 +74,7 @@ async function workspace(db:SupabaseClient,actor:{profileId:string;isAdmin:boole
  }
  const unlinkedByEmployee:Record<string,number>={};
  for(const r of ensure(rosters)??[]){if(!canSee(r.staff_id))continue;const missing=rosterMonthDates(r,data.period_key).filter(day=>!visible.some(t=>t.roster_id===r.id&&t.shift_date===day&&t.assigned_to===r.staff_id&&!t.withdrawn_at)).length;if(missing)unlinkedByEmployee[r.staff_id]=(unlinkedByEmployee[r.staff_id]??0)+missing;}
- const tasks=visible.map(t=>{if(t.withdrawn_at)return {...t,status:'Withdrawn'};if(t.source!=='v53')return t;const r=liveMap.get(String(t.id));const valid=r&&t.source_version===r.updated_at;const status=valid?t.status:r?.status==='Not applicable'&&r.submitted_at?'N/A requested':r?.submitted_at&&['Completed','Exception noted'].includes(String(r.status))?'Submitted':r?'In progress':'Assigned';return {...t,status,live_version:r?.updated_at??null,submitted_at:r?.submitted_at??null,evidence:r?.evidence_reference??'',result:r?.summary??'',reviewed_at:valid?t.reviewed_at:null,reviewer_id:valid?t.reviewer_id:null,accuracy:valid?t.accuracy:null};});
+ const tasks=visible.map(t=>{if(t.withdrawn_at)return {...t,status:'Withdrawn'};if(t.source!=='v53')return t;const r=liveMap.get(String(t.id));const valid=r&&t.source_version===r.updated_at;const status=valid?t.status:r?.status==='Not applicable'&&r.submitted_at?'N/A requested':r?.submitted_at&&['Completed','Exception noted'].includes(String(r.status))?'Submitted':r?'In progress':'Assigned';return {...t,status,live_version:r?.updated_at??null,submitted_at:r?.submitted_at??null,offline_entry:r?.offline_entry??null,offline_time_confirmed:valid?t.offline_time_confirmed:false,evidence:r?.evidence_reference??'',result:r?.summary??'',reviewed_at:valid?t.reviewed_at:null,reviewer_id:valid?t.reviewer_id:null,accuracy:valid?t.accuracy:null};});
  return {catalog,mappings:mappings.filter(m=>canSee(m.profile_id)),tasks,approvals:approvals.filter(a=>canSee(a.profile_id)),manual:manual.filter(m=>canSee(m.profile_id)),people:(ensure(people)??[]).filter(p=>actor.isAdmin?members.has(p.id)||p.id===actor.profileId:canSee(p.id)),rosters:actor.isAdmin?(ensure(rosters)??[]).filter(r=>rosterMonthDates(r,data.period_key).length>0&&(members.has(r.staff_id)||r.staff_id===actor.profileId)&&(ensure(people)??[]).some(p=>p.id===r.staff_id)):[],unlinkedByEmployee,rosterActivities:ensure(activities)??[],activityLinks:ensure(activityLinks)??[],actorId:actor.profileId,isAdmin:actor.isAdmin};
 }
 export const loadIA27=createServerFn({method:'GET'}).middleware([requireSupabaseAuth]).inputValidator((x:unknown)=>common.parse(x)).handler(async({data,context})=>{
@@ -167,9 +168,12 @@ export const changeIA27=createServerFn({method:'POST'}).middleware([requireSupab
  if(t.revision!==d.revision)throw Error('Record changed. Refresh before retrying.');
  let changes:Record<string,unknown>;
  if(d.op==='submit'){
-  if(t.assigned_to!==me||t.source!=='planned'||!['Assigned','In progress','Rework'].includes(t.status))throw Error('Only the assigned employee can submit an open planned task. Linked duty records are entered in Daily Duty Management.');
+  if(t.source!=='planned'||!['Assigned','In progress','Rework'].includes(t.status))throw Error('Only open planned tasks can be submitted here. Linked duty records are entered in Daily Duty Management.');
+  const proxy=t.assigned_to!==me;if(proxy){admin();await member(t.assigned_to);}
+  if(!proxy&&(d.offline_reason||d.reported_at))throw Error('Offline entry applies only to another employee.');
+  const provenance=proxy?offlineEntry(me,t.assigned_to,actor.isAdmin,d.offline_reason??'',d.reported_at??null,Date.now(),Date.parse(t.created_at)):null;
   if(d.status!=='In progress'&&(!d.evidence||!d.result))throw Error('Evidence and result/reason are required.');
-  changes={status:d.status,result:d.result,evidence:d.evidence,submitted_at:d.status==='In progress'?null:new Date().toISOString(),reviewed_at:null,reviewer_id:null,accuracy:null,review_note:''};
+  changes={status:d.status,result:d.result,evidence:d.evidence,submitted_at:d.status==='In progress'?null:new Date().toISOString(),reviewed_at:null,reviewer_id:null,accuracy:null,review_note:'',offline_entry:provenance,offline_time_confirmed:false};
  }else{
   await independent(t.assigned_to);
   const live=await getLive(db,t);
@@ -178,7 +182,9 @@ export const changeIA27=createServerFn({method:'POST'}).middleware([requireSupab
   if(!['Submitted','N/A requested'].includes(effectiveStatus)|| (d.decision==='N/A approved'&&effectiveStatus!=='N/A requested')||(d.decision==='Verified'&&effectiveStatus!=='Submitted'))throw Error('Review decision does not match task status.');
   const evidence=t.source==='v53'?live?.evidence_reference:t.evidence;
   if(d.decision!=='Rework'&&!evidence?.trim())throw Error('Approval requires evidence.');
-  changes={status:d.decision,review_note:d.note,reviewer_id:me,reviewed_at:new Date().toISOString(),accuracy:d.decision==='Verified'?d.accuracy:null,source_version:live?.updated_at??null};
+  const provenance=t.source==='v53'?live?.offline_entry:t.offline_entry;
+  if(d.confirm_offline_time&&(!provenance?.reported_at||d.decision!=='Verified'))throw Error('Offline timestamp can only be confirmed with a verified submission.');
+  changes={status:d.decision,offline_time_confirmed:!!d.confirm_offline_time,review_note:d.note,reviewer_id:me,reviewed_at:new Date().toISOString(),accuracy:d.decision==='Verified'?d.accuracy:null,source_version:live?.updated_at??null};
  }
  const saved=ensure(await db.from('ia27_tasks').update({...changes,revision:t.revision+1}).eq('id',t.id).eq('company_id',company).eq('revision',t.revision).select('id').maybeSingle());
  if(!saved)throw Error('Concurrent change: refresh before retrying.');
