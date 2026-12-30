@@ -12,6 +12,8 @@ const line=z.object({kind,ref:z.string().trim().min(1).max(180),title:z.string()
 const common=z.object({company_id:uuid,period_key:period});
 const action=z.discriminatedUnion('op',[
  common.extend({op:z.literal('import'),items:z.array(line).min(1).max(650)}),
+ common.extend({op:z.literal('activity_map'),activity_id:uuid,catalog_id:uuid,priority:z.enum(['P1','P2','P3','P4'])}),
+ common.extend({op:z.literal('sync_rosters')}),
  common.extend({op:z.literal('map'),profile_id:uuid,role_ref:z.string().min(1).max(180),supervisor_id:uuid.nullable()}),
  common.extend({op:z.literal('assign'),catalog_id:uuid,assigned_to:uuid,due_at:z.string().datetime({offset:true}),priority:z.enum(['P1','P2','P3','P4'])}),
  common.extend({op:z.literal('link'),catalog_id:uuid,roster_id:uuid,shift_date:day.optional(),priority:z.enum(['P1','P2','P3','P4'])}),
@@ -52,12 +54,13 @@ async function getLive(db:SupabaseClient,task:{source:string;roster_id:string;sh
  return r&&r.staff_id===task.assigned_to?r:null;
 }
 async function workspace(db:SupabaseClient,actor:{profileId:string;isAdmin:boolean},members:Set<string>,data:{company_id:string;period_key:string}){
- const [catalog,mappings,allTasks,approvals,manual,people,rosters,activities]=await Promise.all([
+ const [catalog,mappings,allTasks,approvals,manual,people,rosters,activities,activityLinks]=await Promise.all([
   rows(db,'ia27_catalog',data.company_id),rows(db,'ia27_role_map',data.company_id),
   rows(db,'ia27_tasks',data.company_id,data.period_key),rows(db,'ia27_kpi_approvals',data.company_id,data.period_key),rows(db,'ia27_manual_measurements',data.company_id,data.period_key),
   db.from('profiles').select('id,full_name,job_title').is('revoked_at',null),
-  actor.isAdmin?db.from('v53_duty_rosters').select('id,activity_id,staff_id,weekday,shift_start,shift_end,effective_from,effective_to,active').eq('company_id',data.company_id).eq('active',true):Promise.resolve({data:[],error:null}),
-  actor.isAdmin?db.from('routine_activities').select('id,title').eq('active',true):Promise.resolve({data:[],error:null})
+  db.from('v53_duty_rosters').select('id,activity_id,staff_id,weekday,shift_start,shift_end,effective_from,effective_to,active').eq('company_id',data.company_id).eq('active',true),
+  actor.isAdmin?db.from('routine_activities').select('id,title').eq('active',true):Promise.resolve({data:[],error:null}),
+  actor.isAdmin?db.from('ia27_activity_links').select('activity_id,catalog_id,priority,approved_at').eq('company_id',data.company_id):Promise.resolve({data:[],error:null})
  ]);
  const permitted=new Set([actor.profileId,...mappings.filter(m=>m.supervisor_id===actor.profileId&&members.has(String(m.profile_id))).map(m=>String(m.profile_id))]);
  const canSee=(id:unknown)=>actor.isAdmin||permitted.has(String(id));
@@ -68,8 +71,10 @@ async function workspace(db:SupabaseClient,actor:{profileId:string;isAdmin:boole
  for(let i=0;i<linked.length;i+=50){
   await Promise.all(linked.slice(i,i+50).map(async t=>{const live=await getLive(db,t as never);if(live)liveMap.set(String(t.id),live)}));
  }
- const tasks=visible.map(t=>{if(t.source!=='v53')return t;const r=liveMap.get(String(t.id));const valid=r&&t.source_version===r.updated_at;const status=valid?t.status:r?.status==='Not applicable'&&r.submitted_at?'N/A requested':r?.submitted_at&&['Completed','Exception noted'].includes(String(r.status))?'Submitted':r?'In progress':'Assigned';return {...t,status,live_version:r?.updated_at??null,submitted_at:r?.submitted_at??null,evidence:r?.evidence_reference??'',result:r?.summary??'',reviewed_at:valid?t.reviewed_at:null,reviewer_id:valid?t.reviewer_id:null,accuracy:valid?t.accuracy:null};});
- return {catalog,mappings:mappings.filter(m=>canSee(m.profile_id)),tasks,approvals:approvals.filter(a=>canSee(a.profile_id)),manual:manual.filter(m=>canSee(m.profile_id)),people:(ensure(people)??[]).filter(p=>actor.isAdmin?members.has(p.id)||p.id===actor.profileId:canSee(p.id)),rosters:(ensure(rosters)??[]).filter(r=>rosterMonthDates(r,data.period_key).length>0&&(members.has(r.staff_id)||r.staff_id===actor.profileId)&&(ensure(people)??[]).some(p=>p.id===r.staff_id)),rosterActivities:ensure(activities)??[],actorId:actor.profileId,isAdmin:actor.isAdmin};
+ const unlinkedByEmployee:Record<string,number>={};
+ for(const r of ensure(rosters)??[]){if(!canSee(r.staff_id))continue;const missing=rosterMonthDates(r,data.period_key).filter(day=>!visible.some(t=>t.roster_id===r.id&&t.shift_date===day&&t.assigned_to===r.staff_id&&!t.withdrawn_at)).length;if(missing)unlinkedByEmployee[r.staff_id]=(unlinkedByEmployee[r.staff_id]??0)+missing;}
+ const tasks=visible.map(t=>{if(t.withdrawn_at)return {...t,status:'Withdrawn'};if(t.source!=='v53')return t;const r=liveMap.get(String(t.id));const valid=r&&t.source_version===r.updated_at;const status=valid?t.status:r?.status==='Not applicable'&&r.submitted_at?'N/A requested':r?.submitted_at&&['Completed','Exception noted'].includes(String(r.status))?'Submitted':r?'In progress':'Assigned';return {...t,status,live_version:r?.updated_at??null,submitted_at:r?.submitted_at??null,evidence:r?.evidence_reference??'',result:r?.summary??'',reviewed_at:valid?t.reviewed_at:null,reviewer_id:valid?t.reviewer_id:null,accuracy:valid?t.accuracy:null};});
+ return {catalog,mappings:mappings.filter(m=>canSee(m.profile_id)),tasks,approvals:approvals.filter(a=>canSee(a.profile_id)),manual:manual.filter(m=>canSee(m.profile_id)),people:(ensure(people)??[]).filter(p=>actor.isAdmin?members.has(p.id)||p.id===actor.profileId:canSee(p.id)),rosters:actor.isAdmin?(ensure(rosters)??[]).filter(r=>rosterMonthDates(r,data.period_key).length>0&&(members.has(r.staff_id)||r.staff_id===actor.profileId)&&(ensure(people)??[]).some(p=>p.id===r.staff_id)):[],unlinkedByEmployee,rosterActivities:ensure(activities)??[],activityLinks:ensure(activityLinks)??[],actorId:actor.profileId,isAdmin:actor.isAdmin};
 }
 export const loadIA27=createServerFn({method:'GET'}).middleware([requireSupabaseAuth]).inputValidator((x:unknown)=>common.parse(x)).handler(async({data,context})=>{
  const {db,actor,members}=await setup(context.userId,context.claims,data.company_id);
@@ -86,12 +91,31 @@ export const changeIA27=createServerFn({method:'POST'}).middleware([requireSupab
  const catalog=async(id:string)=>{const c=ensure(await db.from('ia27_catalog').select('*').eq('company_id',company).eq('id',id).single());return c;};
  const independent=async(id:string)=>{if(id===me)throw Error('Self approval is not permitted.');await member(id);if(actor.isAdmin)return;const m=ensure(await db.from('ia27_role_map').select('supervisor_id').eq('company_id',company).eq('profile_id',id).maybeSingle());if(m?.supervisor_id!==me)throw Error('Assigned supervisor or administrator only.');};
  const audit=async(event:string,details:Record<string,string|number|boolean|null>)=>{const {logSystemEvent}=await import('@/lib/authz.server');await logSystemEvent(me,event,details);};
+ if(d.op==='activity_map'||d.op==='sync_rosters'){
+  admin();
+  if(d.op==='activity_map'){
+   const c=await catalog(d.catalog_id);
+   if(!['activity','finance'].includes(c.kind))throw Error('Select a daily SOP activity or finance verification.');
+   const a=ensure(await db.from('routine_activities').select('id').eq('id',d.activity_id).eq('active',true).maybeSingle());if(!a)throw Error('Select an active routine activity.');
+   const prior=ensure(await db.from('ia27_activity_links').select('catalog_id,priority').eq('company_id',company).eq('activity_id',d.activity_id).maybeSingle());
+   if(prior&&(prior.catalog_id!==d.catalog_id||prior.priority!==d.priority))throw Error('An approved mapping already exists. Historical links are protected; request a reviewed mapping change.');
+   if(!prior)ensure(await db.from('ia27_activity_links').insert({...base,activity_id:d.activity_id,catalog_id:d.catalog_id,priority:d.priority,approved_by:me}));
+   await audit('IA27 activity mapping approved',{company,activityId:d.activity_id,catalogId:d.catalog_id,priority:d.priority});
+  }
+  let q=db.from('v53_duty_rosters').select('id').eq('company_id',company).lte('effective_from','2027-12-31').or('effective_to.is.null,effective_to.gte.2027-01-01');
+  if(d.op==='activity_map')q=q.eq('activity_id',d.activity_id);
+  const rr=ensure(await q.limit(500))??[];
+  const results:Record<string,number>={linked:0,unmapped:0,conflict:0,failed:0,other:0};
+  for(const r of rr){const res=await db.rpc('ia27_sync_roster',{p_roster:r.id,p_actor:me});if(res.error){results.failed++;continue;}const v=res.data as {status:string;linked:number};results.linked+=v.linked??0;if(v.status==='unmapped')results.unmapped++;else if(v.status==='conflict')results.conflict++;else if(v.status!=='linked'&&v.status!=='inactive')results.other++;}
+  return {ok:true,sync:results};
+ }
  if(d.op==='snapshot'){
   await independent(d.profile_id);
   const r=await workspace(db,actor,members,d);
   const role=r.mappings.find(m=>m.profile_id===d.profile_id)?.role_ref;
   const definitions=r.catalog.filter(c=>c.kind==='kpi'&&(c.details as Record<string,unknown>)?.role_ref===role);
   const approvals=r.approvals.filter(a=>a.profile_id===d.profile_id),tasks=(r.tasks as Record<string,unknown>[]).filter(t=>t.assigned_to===d.profile_id),manual=r.manual.filter(m=>m.profile_id===d.profile_id);
+  if(r.unlinkedByEmployee[d.profile_id])throw Error('Unlinked daily duty occurrences must be reconciled before signing the KPI score.');
   const calc=scoreKpis(tasks as unknown as Task[],r.catalog as unknown as Catalog[],approvals as unknown as Approval[],manual as unknown as Manual[],d.profile_id,d.period_key,Date.now());
   if(!definitions.length||definitions.length!==approvals.length||approvals.some(a=>!definitions.some(c=>c.id===a.catalog_id))||calc.score===null)throw Error('Month must be closed, every role KPI approved, weights complete and all eligible work resolved before signing.');
   const normalized={role,task_versions:tasks.map(t=>({id:t.id,revision:t.revision,live_version:t.live_version??null})).sort((a,b)=>String(a.id).localeCompare(String(b.id))),plans:approvals.slice().sort((a,b)=>String(a.catalog_id).localeCompare(String(b.catalog_id))),manual:manual.slice().sort((a,b)=>String(a.catalog_id).localeCompare(String(b.catalog_id))),calculation:calc};
@@ -116,10 +140,11 @@ export const changeIA27=createServerFn({method:'POST'}).middleware([requireSupab
  if(d.op==='assign'||d.op==='link'){
   admin();const c=await catalog(d.catalog_id);if(['role','kpi'].includes(c.kind))throw Error('Select an operational catalog entry.');
   let fields:Record<string,unknown>;
-  if(d.op==='assign'){await member(d.assigned_to);const linked=ensure(await db.from('ia27_tasks').select('id').eq('company_id',company).eq('catalog_id',c.id).eq('assigned_to',d.assigned_to).eq('period_key',d.period_key).eq('source','v53').limit(1))??[];if(linked.length)throw Error('Reference already linked to existing daily duty for this employee; do not duplicate.');const local=new Date(Date.parse(d.due_at)+19800000).toISOString().slice(0,7);if(local!==d.period_key)throw Error('Deadline must be within the selected reporting month in Sri Lanka.');fields={assigned_to:d.assigned_to,due_at:d.due_at,source:'planned'};}
+  if(d.op==='assign'){await member(d.assigned_to);const linked=ensure(await db.from('ia27_tasks').select('id').eq('company_id',company).eq('catalog_id',c.id).eq('assigned_to',d.assigned_to).eq('period_key',d.period_key).eq('source','v53').is('withdrawn_at',null).limit(1))??[];if(linked.length)throw Error('Reference already linked to existing daily duty for this employee; do not duplicate.');const local=new Date(Date.parse(d.due_at)+19800000).toISOString().slice(0,7);if(local!==d.period_key)throw Error('Deadline must be within the selected reporting month in Sri Lanka.');fields={assigned_to:d.assigned_to,due_at:d.due_at,source:'planned'};}
   else{
    const r=ensure(await db.from('v53_duty_rosters').select('*').eq('company_id',company).eq('id',d.roster_id).single());await member(r.staff_id);
    if(!r.active)throw Error('Roster is inactive.');
+   const approvedMap=ensure(await db.from('ia27_activity_links').select('catalog_id').eq('company_id',company).eq('activity_id',r.activity_id).maybeSingle());if(approvedMap&&approvedMap.catalog_id!==c.id)throw Error('This roster has an approved automatic SOP mapping. Use its matching reference.');
    const planned=ensure(await db.from('ia27_tasks').select('id').eq('company_id',company).eq('catalog_id',c.id).eq('assigned_to',r.staff_id).eq('period_key',d.period_key).eq('source','planned').limit(1))??[];if(planned.length)throw Error('Existing planned work for this reference must be reconciled before linking daily duties.');
    const valid=rosterMonthDates(r,d.period_key).filter(x=>!d.shift_date||x===d.shift_date);
    if(!valid.length)throw Error('No roster occurrences in this period.');
@@ -138,6 +163,7 @@ export const changeIA27=createServerFn({method:'POST'}).middleware([requireSupab
   await audit('IA27 KPI '+d.op,{profileId:d.profile_id,company,catalogId:d.catalog_id});return {ok:true};
  }
  const t=ensure(await db.from('ia27_tasks').select('*').eq('company_id',company).eq('period_key',d.period_key).eq('id',d.id).single());
+ if(t.withdrawn_at)throw Error('This future assignment was withdrawn; historical record retained.');
  if(t.revision!==d.revision)throw Error('Record changed. Refresh before retrying.');
  let changes:Record<string,unknown>;
  if(d.op==='submit'){

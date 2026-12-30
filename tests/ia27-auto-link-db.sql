@@ -1,0 +1,33 @@
+begin;
+do $$
+declare c uuid; c2 uuid; p uuid; reviewer uuid; a uuid; other_a uuid; r uuid; r2 uuid; r3 uuid; legacy uuid; legacy2 uuid; j jsonb; n integer;
+begin
+ insert into public.companies(name,code) values('Synthetic QA company','AUTO-QA') returning id into c;
+ insert into public.companies(name,code) values('Synthetic other company','AUTO-QB') returning id into c2;
+ insert into public.profiles(email,full_name,job_title) values('auto-worker@example.invalid','Synthetic worker','Auditor') returning id into p;
+ insert into public.profiles(email,full_name,job_title) values('auto-review@example.invalid','Synthetic reviewer','Manager') returning id into reviewer;
+ insert into public.member_company_allocations(profile_id,company_id) values(p,c),(reviewer,c);
+ insert into public.routine_activities(title,category,frequency) values('Synthetic mapped duty','Test','Daily') returning id into legacy;
+ insert into public.routine_activities(title,category,frequency) values('Synthetic unmapped duty','Test','Daily') returning id into legacy2;
+ insert into public.ia27_catalog(company_id,kind,ref,title,created_by) values(c,'activity','QA-A','Synthetic SOP activity',reviewer) returning id into a;
+ insert into public.ia27_catalog(company_id,kind,ref,title,created_by) values(c2,'activity','QA-A','Synthetic other SOP',reviewer) returning id into other_a;
+ insert into public.v53_duty_rosters(activity_id,staff_id,weekday,shift_start,shift_end,effective_from,effective_to,company_id) values(legacy,p,1,'08:00','17:00','2027-01-01','2027-01-31',c) returning id into r;
+ j:=public.ia27_sync_roster(r,reviewer);if j->>'status'<>'unmapped' then raise exception 'unmapped not flagged'; end if;
+ insert into public.ia27_activity_links(company_id,activity_id,catalog_id,priority,approved_by) values(c,legacy,a,'P1',reviewer);
+ j:=public.ia27_sync_roster(r,reviewer);if (j->>'linked')::int<>4 then raise exception 'weekly link expected 4: %',j;end if;
+ j:=public.ia27_sync_roster(r,reviewer);if (j->>'linked')::int<>0 then raise exception 'duplicate link';end if;
+ if (select count(*) from public.ia27_tasks where roster_id=r and auto_linked and catalog_id=a and period_key='2027-01')<>4 then raise exception 'wrong task link';end if;
+ insert into public.v53_duty_rosters(activity_id,staff_id,weekday,shift_start,shift_end,effective_from,effective_to,company_id) values(legacy,p,0,'19:00','07:00','2027-01-31','2027-01-31',c) returning id into r2;
+ j:=public.ia27_sync_roster(r2,reviewer);
+ if (select count(*) from public.ia27_tasks where roster_id=r2 and period_key='2027-01' and due_at='2027-02-01 07:00+05:30')<>1 then raise exception 'overnight due date wrong';end if;
+ insert into public.v53_duty_rosters(activity_id,staff_id,weekday,effective_from,effective_to,company_id) values(legacy,p,1,'2027-02-01','2027-02-01',c) returning id into r3;
+ insert into public.ia27_tasks(company_id,catalog_id,assigned_to,due_at,period_key,priority,created_by) values(c,a,p,'2027-02-01 17:00+05:30','2027-02','P2',reviewer);
+ j:=public.ia27_sync_roster(r3,reviewer);if j->>'status'<>'conflict' or (j->>'linked')::int<>0 then raise exception 'planned duplication guard failed';end if;
+ update public.v53_duty_rosters set active=false where id=r;
+ j:=public.ia27_sync_roster(r,reviewer);if (j->>'withdrawn')::int<>4 then raise exception 'future withdrawal failed: %',j;end if;
+ if (select count(*) from public.ia27_tasks where roster_id=r and withdrawn_at is not null)<>4 then raise exception 'withdrawal lost history';end if;
+ if (select count(*) from public.v53_duty_records where roster_id in (r,r2,r3))<>0 then raise exception 'duplicate completion created';end if;
+ if has_function_privilege('authenticated','public.ia27_sync_roster(uuid,uuid)','EXECUTE') or has_function_privilege('anon','public.ia27_sync_roster(uuid,uuid)','EXECUTE') then raise exception 'RPC exposed';end if;
+end $$;
+select 'PASS: unmapped, recurrence, idempotence, correct scope, overnight month, planned conflict, withdrawal, history, no completion duplication, RPC security' as result;
+rollback;
