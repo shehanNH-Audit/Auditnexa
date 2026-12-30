@@ -36,6 +36,8 @@ function RoutineWorkPage() {
   const { profile } = useSession();
   const client = useQueryClient();
   const [tab, setTab] = useState("Daily Duty Management");
+  const [rosterSetup,setRosterSetup]=useState<{companyId:string;month:string}>();
+  const [restoreWorkAllocation,setRestoreWorkAllocation]=useState(false);
   const [dailyScope, setDailyScope] = useState<"Mine" | "Team">("Mine");
   const [search, setSearch] = useState("");
   const [activityId, setActivityId] = useState("");
@@ -139,14 +141,14 @@ function RoutineWorkPage() {
       <Metric label="Awaiting review" value={stats.pendingReview} />
     </div>}
     <div className="mt-6 flex flex-wrap items-center gap-2 border-b border-border pb-3">
-      {["Daily Duty Management","Activity Master","2027 Management"].map(t => <button key={t} onClick={() => { setTab(t); if (t === "Daily") setFilterMode("Day"); else if (t === "Monthly") setFilterMode("Month"); else setFilterMode("All dates"); }} className={`rounded-md px-3 py-2 text-sm ${tab===t ? "bg-primary text-primary-foreground" : "bg-secondary text-secondary-foreground"}`}>{t}</button>)}
+      {["Daily Duty Management","Activity Master","2027 Management"].map(t => <button key={t} onClick={() => { setTab(t); setRosterSetup(undefined);setRestoreWorkAllocation(false); if (t === "Daily") setFilterMode("Day"); else if (t === "Monthly") setFilterMode("Month"); else setFilterMode("All dates"); }} className={`rounded-md px-3 py-2 text-sm ${tab===t ? "bg-primary text-primary-foreground" : "bg-secondary text-secondary-foreground"}`}>{t}</button>)}
       <div className="ml-auto flex gap-2">
         {tab !== "Activity Master" && tab !== "Daily Duty Management" && tab !== "2027 Management" && <Button size="sm" onClick={() => { setEditingLog(null); setActivityId(activeActivities[0]?.id ?? (profile.isAdmin ? NEW_ACTIVITY : "")); setNewActivityTitle(""); setShowLogForm(true); }}>+ Record my daily work</Button>}
         {tab === "Activity Master" && profile.isAdmin && <Button size="sm" onClick={() => { setEditingActivity(null); setShowActivityForm(true); }}>Add activity</Button>}
       </div>
     </div>
 
-    {tab === "2027 Management" ? <IA2027Workspace /> : tab === "Daily Duty Management" ? <DutyAccountabilityV53 /> : tab === "Activity Master" ? <>
+    {tab === "2027 Management" ? <IA2027Workspace initialCompany={rosterSetup?.companyId} initialMonth={rosterSetup?.month} initialTab={restoreWorkAllocation?"Work allocation":"Overview"} onCreateRoster={(companyId,month)=>{setRosterSetup({companyId,month});setRestoreWorkAllocation(true);setTab("Daily Duty Management")}} /> : tab === "Daily Duty Management" ? <DutyAccountabilityV53 setup={rosterSetup} onReturn={()=>setTab("2027 Management")} /> : tab === "Activity Master" ? <>
       <div className="my-4"><Input placeholder="Search activities..." value={search} onChange={e=>setSearch(e.target.value)} /></div>
       <div className="overflow-x-auto rounded-lg border border-border"><table className="w-full text-sm"><thead className="bg-secondary/60 text-left"><tr>{["Activity","Category / audit linkage","Responsible","Frequency","Status",""].map(x=><th key={x} className="p-3">{x}</th>)}</tr></thead><tbody>
       {filteredActivities.map(a=><tr key={a.id} className="border-t border-border"><td className="p-3 font-medium">{a.title}<div className="text-xs text-muted-foreground">{a.treatment}</div></td><td className="p-3">{a.category}<div className="text-xs text-muted-foreground">{a.audit_linkage}</div></td><td className="p-3">{a.responsible}</td><td className="p-3">{a.frequency}</td><td className="p-3"><span className="rounded bg-secondary px-2 py-1 text-xs">{a.source_status}{!a.active ? " · Inactive" : ""}</span></td><td className="p-3">{profile.isAdmin && <Button size="sm" variant="outline" onClick={()=>{setEditingActivity(a);setShowActivityForm(true);}}>Edit</Button>}</td></tr>)}
