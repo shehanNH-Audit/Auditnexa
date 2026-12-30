@@ -2,6 +2,7 @@ import { createServerFn } from '@tanstack/react-start';
 import { z } from 'zod';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { scoreKpis, type Task, type Approval, type Catalog, type Manual } from './ia27-measure';
+import { rosterMonthDates } from './ia27-rosters';
 import { requireSupabaseAuth } from '@/integrations/supabase/auth-middleware';
 const uuid=z.string().uuid();
 const period=z.string().regex(/^2027-(0[1-9]|1[0-2])$/);
@@ -51,11 +52,12 @@ async function getLive(db:SupabaseClient,task:{source:string;roster_id:string;sh
  return r&&r.staff_id===task.assigned_to?r:null;
 }
 async function workspace(db:SupabaseClient,actor:{profileId:string;isAdmin:boolean},members:Set<string>,data:{company_id:string;period_key:string}){
- const [catalog,mappings,allTasks,approvals,manual,people,rosters]=await Promise.all([
+ const [catalog,mappings,allTasks,approvals,manual,people,rosters,activities]=await Promise.all([
   rows(db,'ia27_catalog',data.company_id),rows(db,'ia27_role_map',data.company_id),
   rows(db,'ia27_tasks',data.company_id,data.period_key),rows(db,'ia27_kpi_approvals',data.company_id,data.period_key),rows(db,'ia27_manual_measurements',data.company_id,data.period_key),
   db.from('profiles').select('id,full_name,job_title').is('revoked_at',null),
-  actor.isAdmin?db.from('v53_duty_rosters').select('id,activity_id,staff_id,weekday,shift_start,shift_end,effective_from,effective_to,active').eq('company_id',data.company_id):Promise.resolve({data:[],error:null})
+  actor.isAdmin?db.from('v53_duty_rosters').select('id,activity_id,staff_id,weekday,shift_start,shift_end,effective_from,effective_to,active').eq('company_id',data.company_id).eq('active',true):Promise.resolve({data:[],error:null}),
+  actor.isAdmin?db.from('routine_activities').select('id,title').eq('active',true):Promise.resolve({data:[],error:null})
  ]);
  const permitted=new Set([actor.profileId,...mappings.filter(m=>m.supervisor_id===actor.profileId&&members.has(String(m.profile_id))).map(m=>String(m.profile_id))]);
  const canSee=(id:unknown)=>actor.isAdmin||permitted.has(String(id));
@@ -67,7 +69,7 @@ async function workspace(db:SupabaseClient,actor:{profileId:string;isAdmin:boole
   await Promise.all(linked.slice(i,i+50).map(async t=>{const live=await getLive(db,t as never);if(live)liveMap.set(String(t.id),live)}));
  }
  const tasks=visible.map(t=>{if(t.source!=='v53')return t;const r=liveMap.get(String(t.id));const valid=r&&t.source_version===r.updated_at;const status=valid?t.status:r?.status==='Not applicable'&&r.submitted_at?'N/A requested':r?.submitted_at&&['Completed','Exception noted'].includes(String(r.status))?'Submitted':r?'In progress':'Assigned';return {...t,status,live_version:r?.updated_at??null,submitted_at:r?.submitted_at??null,evidence:r?.evidence_reference??'',result:r?.summary??'',reviewed_at:valid?t.reviewed_at:null,reviewer_id:valid?t.reviewer_id:null,accuracy:valid?t.accuracy:null};});
- return {catalog,mappings:mappings.filter(m=>canSee(m.profile_id)),tasks,approvals:approvals.filter(a=>canSee(a.profile_id)),manual:manual.filter(m=>canSee(m.profile_id)),people:(ensure(people)??[]).filter(p=>actor.isAdmin?members.has(p.id)||p.id===actor.profileId:canSee(p.id)),rosters:ensure(rosters)??[],actorId:actor.profileId,isAdmin:actor.isAdmin};
+ return {catalog,mappings:mappings.filter(m=>canSee(m.profile_id)),tasks,approvals:approvals.filter(a=>canSee(a.profile_id)),manual:manual.filter(m=>canSee(m.profile_id)),people:(ensure(people)??[]).filter(p=>actor.isAdmin?members.has(p.id)||p.id===actor.profileId:canSee(p.id)),rosters:(ensure(rosters)??[]).filter(r=>rosterMonthDates(r,data.period_key).length>0&&(members.has(r.staff_id)||r.staff_id===actor.profileId)&&(ensure(people)??[]).some(p=>p.id===r.staff_id)),rosterActivities:ensure(activities)??[],actorId:actor.profileId,isAdmin:actor.isAdmin};
 }
 export const loadIA27=createServerFn({method:'GET'}).middleware([requireSupabaseAuth]).inputValidator((x:unknown)=>common.parse(x)).handler(async({data,context})=>{
  const {db,actor,members}=await setup(context.userId,context.claims,data.company_id);
@@ -119,9 +121,7 @@ export const changeIA27=createServerFn({method:'POST'}).middleware([requireSupab
    const r=ensure(await db.from('v53_duty_rosters').select('*').eq('company_id',company).eq('id',d.roster_id).single());await member(r.staff_id);
    if(!r.active)throw Error('Roster is inactive.');
    const planned=ensure(await db.from('ia27_tasks').select('id').eq('company_id',company).eq('catalog_id',c.id).eq('assigned_to',r.staff_id).eq('period_key',d.period_key).eq('source','planned').limit(1))??[];if(planned.length)throw Error('Existing planned work for this reference must be reconciled before linking daily duties.');
-   const [y,m]=d.period_key.split('-').map(Number);const last=new Date(Date.UTC(y,m,0)).getUTCDate();
-   const dates=d.shift_date?[d.shift_date]:Array.from({length:last},(_,i)=>d.period_key+'-'+String(i+1).padStart(2,'0'));
-   const valid=dates.filter(x=>x.startsWith(d.period_key)&&x>=r.effective_from&&(!r.effective_to||x<=r.effective_to)&&new Date(x+'T12:00:00Z').getUTCDay()===r.weekday);
+   const valid=rosterMonthDates(r,d.period_key).filter(x=>!d.shift_date||x===d.shift_date);
    if(!valid.length)throw Error('No roster occurrences in this period.');
    const records=valid.map(x=>{const start=Date.parse(x+'T'+r.shift_start.slice(0,5)+':00+05:30');let end=Date.parse(x+'T'+r.shift_end.slice(0,5)+':00+05:30');if(end<=start)end+=86400000;return {...base,assigned_to:r.staff_id,due_at:new Date(end).toISOString(),source:'v53',roster_id:d.roster_id,shift_date:x,catalog_id:d.catalog_id,priority:d.priority,period_key:d.period_key,created_by:me};});
    const existing=ensure(await db.from('ia27_tasks').select('shift_date').eq('company_id',company).eq('roster_id',d.roster_id).in('shift_date',valid))??[];

@@ -1,0 +1,10 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {rosterMonthDates,shiftLabel,SHIFT_PRESETS} from '../src/lib/ia27-rosters.ts';
+const base={active:true,weekday:1,effective_from:'2027-01-01',effective_to:null,shift_start:'08:00:00',shift_end:'17:00:00'};
+test('day and overnight presets',()=>{assert.deepEqual(SHIFT_PRESETS.day,['08:00','17:00']);assert.deepEqual(SHIFT_PRESETS.night,['19:00','07:00']);assert.equal(shiftLabel(...SHIFT_PRESETS.day),'Day');assert.equal(shiftLabel(...SHIFT_PRESETS.night),'Night / overnight')});
+test('inactive historical roster excluded',()=>assert.deepEqual(rosterMonthDates({...base,active:false},'2027-01'),[]));
+test('weekly day roster returns all valid occurrences',()=>assert.deepEqual(rosterMonthDates(base,'2027-01'),['2027-01-04','2027-01-11','2027-01-18','2027-01-25']));
+test('one-time roster only one occurrence',()=>assert.deepEqual(rosterMonthDates({...base,effective_from:'2027-01-11',effective_to:'2027-01-11'},'2027-01'),['2027-01-11']));
+test('future and expired rosters excluded',()=>{assert.deepEqual(rosterMonthDates({...base,effective_from:'2027-02-01'},'2027-01'),[]);assert.deepEqual(rosterMonthDates({...base,effective_to:'2026-12-31'},'2027-01'),[])});
+test('overnight uses shift start date',()=>assert.deepEqual(rosterMonthDates({...base,shift_start:'19:00:00',shift_end:'07:00:00',weekday:0,effective_from:'2027-01-31',effective_to:'2027-01-31'},'2027-01'),['2027-01-31']));
