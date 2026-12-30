@@ -1285,21 +1285,34 @@ export const deactivateV53Roster = createServerFn({method:"POST"}).middleware([r
    return {...updated.data,ia27_link:sync.error?{status:"failed",linked:0}:sync.data};}catch{return {...updated.data,ia27_link:{status:"failed",linked:0}};}
  });
 export const saveV53Duty = createServerFn({method:"POST"}).middleware([requireSupabaseAuth])
- .inputValidator((x:unknown)=>z.object({roster_id:uuid,shift_date:v53Date,status:z.enum(["In progress","Completed","Exception noted","Not applicable"]),duty_type:v53Types,details:v53Details,item_lines:z.array(v53Line).max(250).default([]),summary:z.string().trim().max(5000).default(""),exceptions:z.string().trim().max(5000).default(""),evidence_reference:z.string().trim().max(1000).default("")}).parse(x))
+ .inputValidator((x:unknown)=>z.object({roster_id:uuid,shift_date:v53Date,status:z.enum(["In progress","Completed","Exception noted","Not applicable"]),duty_type:v53Types,details:v53Details,item_lines:z.array(v53Line).max(250).default([]),summary:z.string().trim().max(5000).default(""),exceptions:z.string().trim().max(5000).default(""),evidence_reference:z.string().trim().max(1000).default(""),offline_reason:z.string().trim().max(1000).optional(),reported_at:z.string().datetime({offset:true}).nullable().optional(),expected_version:z.string().nullable().optional()}).parse(x))
  .handler(async ({data,context})=>{
    const {requireActor,logSystemEvent}=await import("@/lib/authz.server");const {supabaseAdmin}=await import("@/integrations/supabase/client.server");
    const actor=await requireActor(context.userId,claimEmail(context.claims));
    const r=await supabaseAdmin.from("v53_duty_rosters").select("*").eq("id",data.roster_id).single();if(r.error)throw new Error(r.error.message);
-   if(r.data.staff_id!==actor.profileId)throw new Error("Only the assigned officer can record this duty.");
+   const proxy=r.data.staff_id!==actor.profileId;
+   if(proxy){
+     if(!actor.isAdmin)throw new Error("Only the assigned officer or an administrator entering on their behalf can record this duty.");
+     if(!r.data.company_id)throw new Error("Map this duty to its company before recording offline work.");
+     const active=await supabaseAdmin.from("profiles").select("id").eq("id",r.data.staff_id).is("revoked_at",null).maybeSingle();
+     if(active.error||!active.data)throw new Error("Employee inactive.");
+   }else if(data.offline_reason||data.reported_at)throw new Error("Offline entry applies only to another employee.");
    const day=new Date(`${data.shift_date}T12:00:00Z`).getUTCDay();
    if(!r.data.active || day!==r.data.weekday || data.shift_date<r.data.effective_from || (r.data.effective_to && data.shift_date>r.data.effective_to))throw new Error("Duty is not assigned on this date.");
-   if(!v53CanEnter(data.shift_date,r.data.shift_start,r.data.shift_end))throw new Error("The shift is closed or has not started. Request an amendment from an administrator.");
+   if(!proxy&&!v53CanEnter(data.shift_date,r.data.shift_start,r.data.shift_end))throw new Error("The shift is closed or has not started. Request an amendment from an administrator.");
    const prev=await supabaseAdmin.from("v53_duty_records").select("*").eq("roster_id",data.roster_id).eq("shift_date",data.shift_date).maybeSingle();if(prev.error)throw new Error(prev.error.message);
    if(prev.data?.submitted_at)throw new Error("Submitted duties are locked. Request an amendment.");
-   const payload={...data,staff_id:actor.profileId,submitted_at:data.status==="In progress"?null:new Date().toISOString(),updated_at:new Date().toISOString()};
-   const q=prev.data?await supabaseAdmin.from("v53_duty_records").update(payload).eq("id",prev.data.id).select().single():await supabaseAdmin.from("v53_duty_records").insert(payload).select().single();
+   const now=Date.now(),bounds=v53ShiftBounds(data.shift_date,r.data.shift_start,r.data.shift_end);
+   if(proxy&&now<bounds.begin.getTime())throw new Error("Cannot record a future shift.");
+   if(proxy&&data.status!=="In progress"&&(!data.summary||!data.evidence_reference))throw new Error("Work summary and evidence reference are required.");
+   if(proxy&&((prev.data?.updated_at??null)!==(data.expected_version??null)))throw new Error("Duty changed. Refresh before entering.");
+   const {offlineEntry}=await import("./ia27-offline");
+   const provenance=proxy?offlineEntry(actor.profileId,r.data.staff_id,actor.isAdmin,data.offline_reason??"",data.reported_at??null,now,bounds.begin.getTime()):null;
+   const {offline_reason,reported_at,expected_version,...fields}=data;
+   const payload={...fields,staff_id:r.data.staff_id,offline_entry:provenance,submitted_at:data.status==="In progress"?null:new Date(now).toISOString(),updated_at:new Date(now).toISOString()};
+   const q=prev.data?await supabaseAdmin.from("v53_duty_records").update(payload).eq("id",prev.data.id).eq("updated_at",prev.data.updated_at).select().single():await supabaseAdmin.from("v53_duty_records").insert(payload).select().single();
    if(q.error)throw new Error(q.error.message);
-   await supabaseAdmin.from("v53_duty_events").insert({record_id:q.data.id,roster_id:data.roster_id,actor_id:actor.profileId,event_type:prev.data?"Updated within shift":"Created",before_data:prev.data,after_data:q.data});
+   await supabaseAdmin.from("v53_duty_events").insert({record_id:q.data.id,roster_id:data.roster_id,actor_id:actor.profileId,event_type:proxy?"Manager offline entry":prev.data?"Updated within shift":"Created",before_data:prev.data,after_data:q.data,reason:proxy?data.offline_reason:undefined});
    await logSystemEvent(actor.profileId,"V53 duty recorded",{recordId:q.data.id});return q.data;
  });
 export const requestV53Amendment = createServerFn({method:"POST"}).middleware([requireSupabaseAuth])
@@ -1316,7 +1329,7 @@ export const decideV53Amendment = createServerFn({method:"POST"}).middleware([re
    const {requireAdmin,logSystemEvent}=await import("@/lib/authz.server");const {supabaseAdmin}=await import("@/integrations/supabase/client.server");const actor=await requireAdmin(context.userId,claimEmail(context.claims));
    const q=await supabaseAdmin.from("v53_amendment_requests").select("*").eq("id",data.id).single();if(q.error)throw new Error(q.error.message);if(q.data.status!=="Pending")throw new Error("Request already decided.");
    if(data.approve){const old=await supabaseAdmin.from("v53_duty_records").select("*").eq("id",q.data.record_id).single();if(old.error)throw new Error(old.error.message);
-     const changes=q.data.proposed_changes as Record<string,unknown>;const update=await supabaseAdmin.from("v53_duty_records").update({...changes,submitted_at:new Date().toISOString(),updated_at:new Date().toISOString()}).eq("id",old.data.id).select().single();if(update.error)throw new Error(update.error.message);
+     const changes=q.data.proposed_changes as Record<string,unknown>;const update=await supabaseAdmin.from("v53_duty_records").update({...changes,offline_entry:null,submitted_at:new Date().toISOString(),updated_at:new Date().toISOString()}).eq("id",old.data.id).select().single();if(update.error)throw new Error(update.error.message);
      const ev=await supabaseAdmin.from("v53_duty_events").insert({record_id:old.data.id,roster_id:old.data.roster_id,actor_id:actor.profileId,event_type:"Administrator-approved amendment",before_data:old.data,after_data:update.data,reason:q.data.reason+" | Decision: "+data.note});if(ev.error)throw new Error(ev.error.message);
    }
    const result=await supabaseAdmin.from("v53_amendment_requests").update({status:data.approve?"Approved":"Rejected",decided_by:actor.profileId,decision_note:data.note,decided_at:new Date().toISOString()}).eq("id",data.id).eq("status","Pending").select().single();if(result.error)throw new Error(result.error.message);
