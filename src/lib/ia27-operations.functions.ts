@@ -2,12 +2,13 @@ import {createServerFn} from '@tanstack/react-start';
 import {z} from 'zod';
 import type {SupabaseClient} from '@supabase/supabase-js';
 import {requireSupabaseAuth} from '@/integrations/supabase/auth-middleware';
+import {offlineEntry} from './ia27-offline';
 import {fieldsFor,measures,validatePayload,dateValid,scheduleDates} from './ia27-operations';
 const uuid=z.string().uuid(),month=z.string().regex(/^2027-(0[1-9]|1[0-2])$/),date=z.string().refine(dateValid),base=z.object({company_id:uuid,period_key:month});
 const payload=z.record(z.string(),z.union([z.string().max(4000),z.number(),z.null()]));
 const ops=z.discriminatedUnion('op',[
- base.extend({op:z.literal('entry'),catalog_id:uuid,task_id:uuid.nullable(),measure_id:z.string().max(180),record_key:z.string().trim().min(1).max(180),record_date:date,payload,evidence:z.string().trim().max(4000),submit:z.boolean()}),
- base.extend({op:z.literal('edit'),id:uuid,revision:z.number().int().min(0),payload,evidence:z.string().trim().max(4000),submit:z.boolean()}),
+ base.extend({op:z.literal('entry'),catalog_id:uuid,task_id:uuid.nullable(),measure_id:z.string().max(180),record_key:z.string().trim().min(1).max(180),record_date:date,payload,evidence:z.string().trim().max(4000),submit:z.boolean(),owner_id:uuid.optional(),offline_reason:z.string().trim().max(1000).optional()}),
+ base.extend({op:z.literal('edit'),id:uuid,revision:z.number().int().min(0),payload,evidence:z.string().trim().max(4000),submit:z.boolean(),offline_reason:z.string().trim().max(1000).optional()}),
  base.extend({op:z.literal('review'),id:uuid,revision:z.number().int().min(0),decision:z.enum(['Verified','Rework']),note:z.string().trim().min(5).max(4000)}),
  base.extend({op:z.literal('amend'),id:uuid,revision:z.number().int().min(0),note:z.string().trim().min(5).max(4000)}),
  base.extend({op:z.literal('schedule'),catalog_id:uuid,assigned_to:uuid,start:date,end:date,cadence:z.enum(['Daily','Weekly','Monthly','Quarterly','Half-yearly','Annual']),weekdays:z.array(z.number().int().min(0).max(6)).max(7),time:z.string(),excluded:z.array(date).max(365),priority:z.enum(['P1','P2','P3','P4'])}),
@@ -41,6 +42,12 @@ export const loadIA27Operations=createServerFn({method:'GET'}).middleware([requi
 export const changeIA27Operations=createServerFn({method:'POST'}).middleware([requireSupabaseAuth]).inputValidator((x:unknown)=>ops.parse(x)).handler(async({data:d,context})=>{
  const {db,actor,members,me,independent}=await access(context.userId,context.claims,d.company_id);
  const company=d.company_id,now=new Date().toISOString();
+ const onBehalf=async(owner:string,reason:string|undefined)=>{
+  if(owner===me){if(reason)throw Error('Offline entry is only for another employee.');return null;}
+  if(!actor.isAdmin||!members.has(owner))throw Error('Administrator and active company member required.');
+  const p=checked(await db.from('profiles').select('id').eq('id',owner).is('revoked_at',null).maybeSingle());if(!p)throw Error('Employee inactive.');
+  return offlineEntry(me,owner,actor.isAdmin,reason??'',null);
+ };
  const cat=async(id:string)=>checked(await db.from('ia27_catalog').select('*').eq('company_id',company).eq('id',id).single());
  if(d.op==='schedule'){
   if(!actor.isAdmin)throw Error('Administrator only.');
@@ -59,6 +66,8 @@ export const changeIA27Operations=createServerFn({method:'POST'}).middleware([re
   return {ok:true,count:missing.length,skipped:dates.length-missing.length};
  }
  if(d.op==='entry'){
+  const owner=d.owner_id??me,provenance=await onBehalf(owner,d.offline_reason);
+  if(provenance&&d.record_date>new Date(Date.now()+19800000).toISOString().slice(0,10))throw Error('Cannot record future offline work.');
   const c=await cat(d.catalog_id);
   if(!d.record_date.startsWith(d.period_key))throw Error('Record date must match selected month.');
   if(c.kind==='strategic'&&!d.measure_id)throw Error('Select a strategic measure.');
@@ -66,13 +75,13 @@ export const changeIA27Operations=createServerFn({method:'POST'}).middleware([re
   if(c.kind==='register'&&['IA-R01','IA-R07','IA-R11'].includes(c.ref))throw Error('Use original duty records, finance verification or roster workflow; do not duplicate records.');
   if(d.task_id){
    const t=checked(await db.from('ia27_tasks').select('id,assigned_to,period_key,catalog_id').eq('company_id',company).eq('id',d.task_id).single());
-   if(t.assigned_to!==me||t.period_key!==d.period_key)throw Error('Only link your own task in this reporting period.');
+   if(t.assigned_to!==owner||t.period_key!==d.period_key)throw Error('Linked task must belong to the selected employee and reporting period.');
    if(c.kind==='finance'&&t.catalog_id!==c.id)throw Error('Finance verification must link its matching procedure.');
   }
   const m=measures(c.details??{}).find(x=>x.id===d.measure_id);
   const value=validatePayload(fieldsFor(c.kind,c.ref,m),d.payload,d.submit);
   if(d.submit&&!d.evidence)throw Error('Evidence reference required.');
-  const inserted=checked(await db.from('ia27_entries').insert({company_id:company,catalog_id:c.id,owner_id:me,task_id:d.task_id,period_key:d.period_key,record_key:d.record_key,record_date:d.record_date,measure_id:d.measure_id,payload:value,evidence:d.evidence,status:d.submit?'Submitted':'Draft',submitted_at:d.submit?now:null}).select('id').single());
+  const inserted=checked(await db.from('ia27_entries').insert({company_id:company,catalog_id:c.id,owner_id:owner,offline_entry:provenance,task_id:d.task_id,period_key:d.period_key,record_key:d.record_key,record_date:d.record_date,measure_id:d.measure_id,payload:value,evidence:d.evidence,status:d.submit?'Submitted':'Draft',submitted_at:d.submit?now:null}).select('id').single());
   return {ok:true,id:inserted.id};
  }
  const row=checked(await db.from('ia27_entries').select('*').eq('company_id',company).eq('id',d.id).single());
@@ -88,11 +97,12 @@ export const changeIA27Operations=createServerFn({method:'POST'}).middleware([re
   if(row.owner_id!==me||row.status!=='Verified')throw Error('Only the owner can request an amendment to a verified entry.');
   patch={status:'Draft',reviewed_by:null,reviewed_at:null,submitted_at:null,review_note:'Amendment: '+d.note};
  }else{
-  if(row.owner_id!==me||!['Draft','Rework'].includes(row.status))throw Error('Only the owner may edit a draft or returned record.');
+  if(!['Draft','Rework'].includes(row.status))throw Error('Only draft or returned records may be edited.');
+  const provenance=await onBehalf(row.owner_id,d.offline_reason);
   const c=await cat(row.catalog_id);
   const value=validatePayload(fieldsFor(c.kind,c.ref,measures(c.details??{}).find(x=>x.id===row.measure_id)),d.payload,d.submit);
   if(d.submit&&!d.evidence)throw Error('Evidence reference required.');
-  patch={payload:value,evidence:d.evidence,status:d.submit?'Submitted':'Draft',submitted_at:d.submit?now:null,reviewed_by:null,reviewed_at:null};
+  patch={offline_entry:provenance,payload:value,evidence:d.evidence,status:d.submit?'Submitted':'Draft',submitted_at:d.submit?now:null,reviewed_by:null,reviewed_at:null};
  }
  const saved=checked(await db.from('ia27_entries').update({...patch,revision:row.revision+1,updated_at:now}).eq('id',row.id).eq('company_id',company).eq('revision',row.revision).select('id').maybeSingle());
  if(!saved)throw Error('Concurrent update; refresh.');
